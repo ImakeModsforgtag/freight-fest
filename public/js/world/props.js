@@ -3,6 +3,91 @@
 import * as THREE from 'three';
 import { canvasTexture, crayonDrawing, colorMat, glowMat, mat } from '../textures.js';
 import { buildItemModel } from '../cosmetics.js';
+import { ITEM_MAP } from '/shared/catalog.js';
+
+// ---------- shared plaque atlas: every price tag in the shop shares one texture and one draw call ----------
+const PLAQUE = { canvas: null, tex: null, mat: null, n: 0, cols: 8, rows: 16, cw: 128, ch: 48 };
+function plaqueMat() {
+  if (PLAQUE.mat) return PLAQUE.mat;
+  const c = document.createElement('canvas');
+  c.width = PLAQUE.cols * PLAQUE.cw;
+  c.height = PLAQUE.rows * PLAQUE.ch;
+  PLAQUE.canvas = c;
+  PLAQUE.tex = new THREE.CanvasTexture(c);
+  PLAQUE.tex.colorSpace = THREE.SRGBColorSpace;
+  PLAQUE.tex.anisotropy = 4;
+  PLAQUE.mat = new THREE.MeshStandardMaterial({ map: PLAQUE.tex, emissiveMap: PLAQUE.tex, emissive: 0xffffff, emissiveIntensity: 0.4, roughness: 0.5, metalness: 0.2 });
+  return PLAQUE.mat;
+}
+function plaque(b, itemId, x, y, z, ry = 0, rx = 0, scale = 1) {
+  const it = ITEM_MAP[itemId];
+  if (!it) return;
+  const m = plaqueMat();
+  const i = PLAQUE.n++ % (PLAQUE.cols * PLAQUE.rows);
+  const col = i % PLAQUE.cols, row = Math.floor(i / PLAQUE.cols);
+  const ctx = PLAQUE.canvas.getContext('2d');
+  const px = col * PLAQUE.cw, py = row * PLAQUE.ch, w = PLAQUE.cw, h = PLAQUE.ch;
+  const g = ctx.createLinearGradient(px, py, px, py + h);
+  g.addColorStop(0, '#2a2218'); g.addColorStop(1, '#14100c');
+  ctx.fillStyle = g;
+  ctx.fillRect(px, py, w, h);
+  ctx.strokeStyle = '#a8803a'; ctx.lineWidth = 3;
+  ctx.strokeRect(px + 2, py + 2, w - 4, h - 4);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f0e6d0';
+  let size = 17;
+  ctx.font = `bold ${size}px "Courier New", monospace`;
+  while (ctx.measureText(it.name).width > w - 12 && size > 9) { size--; ctx.font = `bold ${size}px "Courier New", monospace`; }
+  ctx.fillText(it.name, px + w / 2, py + 21);
+  ctx.fillStyle = '#ffd060';
+  ctx.font = 'bold 15px "Courier New", monospace';
+  ctx.fillText(it.price ? `${it.price} GOLD` : 'NOT SOLD', px + w / 2, py + 40);
+  PLAQUE.tex.needsUpdate = true;
+  const geo = new THREE.PlaneGeometry(0.22 * scale, 0.0825 * scale);
+  const uv = geo.attributes.uv;
+  const u0 = col / PLAQUE.cols, u1 = (col + 1) / PLAQUE.cols, v0 = 1 - (row + 1) / PLAQUE.rows, v1 = 1 - row / PLAQUE.rows;
+  for (let k = 0; k < uv.count; k++) uv.setXY(k, u0 + uv.getX(k) * (u1 - u0), v0 + uv.getY(k) * (v1 - v0));
+  b.geo(geo, m, x, y, z, rx, ry, 0);
+}
+
+function neonTexture(text, sub, color = '#c890ff', w = 1024, h = 320) {
+  return canvasTexture(w, h, (ctx) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const main = sub ? h * 0.38 : h * 0.5;
+    for (const [blur, alpha] of [[38, 0.55], [18, 0.8], [4, 1]]) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+      ctx.fillStyle = alpha < 1 ? color : '#fff4ff';
+      ctx.globalAlpha = alpha;
+      ctx.font = `bold ${Math.round(h * 0.42)}px "Courier New", monospace`;
+      ctx.fillText(text, w / 2, main);
+      if (sub) {
+        ctx.font = `italic ${Math.round(h * 0.15)}px Georgia, serif`;
+        ctx.fillText(sub, w / 2, h * 0.8);
+      }
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+const signCache = new Map();
+function neonMat(text, sub, color) {
+  const key = text + '|' + sub + '|' + color;
+  if (!signCache.has(key)) {
+    const m = new THREE.MeshBasicMaterial({ map: neonTexture(text, sub, color), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    m.toneMapped = false;
+    signCache.set(key, m);
+  }
+  return signCache.get(key);
+}
+function wavyCurtain(w, h, folds = 7, depth = 0.05) {
+  const g = new THREE.PlaneGeometry(w, h, folds * 4, 1);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getX(i) / w) * Math.PI * 2 * folds) * depth);
+  g.computeVertexNormals();
+  return g;
+}
 
 const r = (s) => { let x = Math.sin(s * 127.1) * 43758.5453; return x - Math.floor(x); };
 
@@ -369,29 +454,160 @@ export const PROP_BUILDERS = {
     b.box('wood_dark', 0.6, 0.35, 0.4, 0.3, 0.17, 0.2, 0, 0.4, 0);
     b.box('gold', 0.5, 0.04, 0.3, 0.3, 0.37, 0.2, 0, 0.4, 0);
   },
-  counter(b) {
+  counter(b, p, ctx) {
     b.shadow = true;
     b.box('wood_dark', 4.0, 1.0, 0.9, 0, 0.5, 0);
     b.box('wood_mid', 4.1, 0.06, 1.0, 0, 1.03, 0);
     b.box('glass', 3.6, 0.5, 0.02, 0, 0.6, 0.46);
-    b.box('brass', 0.5, 0.25, 0.35, 0, 1.18, 0);
-    b.box('black', 0.3, 0.1, 0.02, 0, 1.24, 0.18);
-    b.box('paper', 0.3, 0.005, 0.2, -1.2, 1.065, 0.1, 0, 0.3, 0);
+    b.box('shop_glow', 3.9, 0.02, 0.02, 0, 0.08, 0.46);
+    // brass register, bell, ledger and a little lamp
+    b.box('brass', 0.5, 0.25, 0.35, -1.3, 1.18, -0.1);
+    b.box('black', 0.3, 0.1, 0.02, -1.3, 1.24, 0.08);
+    b.sphere('brass', 0.05, -0.6, 1.08, 0.25, 1, 0.55, 1);
+    b.box('paper', 0.32, 0.01, 0.22, 0.4, 1.065, 0.1, 0, 0.3, 0);
+    b.box('wood_dark', 0.33, 0.012, 0.23, 0.4, 1.06, 0.1, 0, 0.3, 0);
+    b.cyl('brass', 0.07, 0.09, 0.03, 1.5, 1.075, -0.15);
+    b.cyl('brass', 0.008, 0.008, 0.38, 1.5, 1.27, -0.15);
+    b.cone('velvet', 0.11, 0.12, 1.5, 1.48, -0.15, 12);
+    b.sphere('bulb', 0.03, 1.5, 1.43, -0.15);
+    // gloves on little stands under the glass
+    ['glowing_gloves', 'robot_hands', 'gold_gloves', 'claw_gloves'].forEach((id, i) => {
+      ctx.itemBake(id, -1.2 + i * 0.8, 0.62, 0.2, 0.2);
+      plaque(b, id, -1.2 + i * 0.8, 0.22, 0.475, 0, 0, 0.9);
+    });
   },
   shop_shelf(b, p, ctx) {
     b.shadow = true;
-    b.box('wood_dark', 2.2, 2.2, 0.5, 0, 1.1, 0);
-    for (let i = 0; i < 4; i++) b.box('wood_mid', 2.1, 0.04, 0.45, 0, 0.2 + i * 0.6, 0.03);
-    const items = ['top_hat', 'cat_ears', 'lantern', 'mini_backpack', 'flashlight', 'devil_horns', 'oversized_glasses', 'glow_stick'];
-    items.forEach((id, i) => ctx.itemDisplay(id, -0.7 + (i % 4) * 0.47, 0.5 + Math.floor(i / 4) * 0.6, 0.05, 0.5, true));
+    b.box('wood_dark', 2.2, 2.4, 0.08, 0, 1.2, -0.21);
+    for (const x of [-1.07, 1.07]) b.box('wood_dark', 0.06, 2.4, 0.5, x, 1.2, 0);
+    for (let i = 0; i < 4; i++) b.box('wood_mid', 2.1, 0.04, 0.45, 0, 0.5 + i * 0.6, 0.03);
+    b.box('shop_glow', 2.1, 0.015, 0.015, 0, 2.36, 0.23);
+    const items = p.items || ['top_hat', 'cat_ears', 'lantern', 'mini_backpack', 'flashlight', 'devil_horns', 'oversized_glasses', 'glow_stick'];
+    items.forEach((id, i) => {
+      const x = -0.7 + (i % 4) * 0.47, y = 1.1 + Math.floor(i / 4) * 0.6;
+      b.cyl('velvet', 0.06, 0.07, 0.05, x, y - 0.06 + 0.025, 0.02);
+      ctx.itemBake(id, x, y + 0.14, 0.02, 0.3);
+      plaque(b, id, x, y - 0.035, 0.256, 0, 0, 0.85);
+    });
   },
   mannequin(b, p, ctx) {
     b.cyl('wood_dark', 0.25, 0.3, 0.06, 0, 0.03, 0, 10);
-    ctx.mannequin(p.item, 0, 0.06, 0, false);
+    ctx.mannequin(p.items || p.item, 0, 0.06, 0, false);
+  },
+  outfit_mannequin(b, p, ctx) {
+    b.shadow = true;
+    b.cyl('wood_dark', 0.27, 0.31, 0.08, 0, 0.04, 0, 16);
+    b.torus('brass', 0.29, 0.012, 0, 0.081, 0, Math.PI / 2);
+    b.cyl('brass', 0.02, 0.02, 0.06, 0, 0.1, 0, 6);
+    ctx.mannequin(p.items, 0, 0.08, 0, false);
+    plaque(b, p.items[0], 0, 0.06, 0.305, 0, -0.5, 0.85);
+  },
+  display_stage(b, p, ctx) {
+    b.shadow = true;
+    b.cyl('wood_dark', 1.05, 1.1, 0.16, 0, 0.08, 0, 32);
+    b.torus('brass', 1.06, 0.015, 0, 0.16, 0, Math.PI / 2);
+    b.cyl('velvet', 1.0, 1.0, 0.012, 0, 0.166, 0, 32);
+    b.torus('shop_glow', 1.11, 0.01, 0, 0.02, 0, Math.PI / 2);
+    (p.looks || []).forEach((look, k) => {
+      const a = (k / 3) * Math.PI * 2 + Math.PI;
+      const x = Math.sin(a) * 0.62, z = Math.cos(a) * 0.62;
+      ctx.mannequin(look, x, 0.17, z, false, a + Math.PI);
+      plaque(b, look[0], Math.sin(a) * 1.11, 0.09, Math.cos(a) * 1.11, a, 0, 0.9);
+    });
+    // soft spotlight cone from the ceiling
+    const beam = new THREE.MeshBasicMaterial({ color: 0xb898ff, transparent: true, opacity: 0.028, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    b.geo(new THREE.ConeGeometry(1.15, 3.6, 24, 1, true), beam, 0, 2.0, 0);
+    b.cyl('metal_dark', 0.12, 0.16, 0.18, 0, 3.86, 0, 12);
+    b.sphere('fluoro', 0.07, 0, 3.77, 0);
+  },
+  glass_case(b, p, ctx) {
+    b.shadow = true;
+    b.box('wood_dark', 0.7, 0.84, 0.7, 0, 0.44, 0);
+    b.box('trim', 0.74, 0.06, 0.74, 0, 0.03, 0);
+    b.box('brass', 0.72, 0.025, 0.72, 0, 0.87, 0);
+    b.box('velvet', 0.6, 0.012, 0.6, 0, 0.888, 0);
+    b.shadow = false;
+    for (const x of [-0.335, 0.335]) for (const z of [-0.335, 0.335]) b.box('brass', 0.018, 0.62, 0.018, x, 1.2, z);
+    b.box('brass', 0.72, 0.025, 0.72, 0, 1.52, 0);
+    b.box('shop_glow', 0.6, 0.012, 0.012, 0, 1.495, 0.31);
+    b.box('glass', 0.66, 0.6, 0.66, 0, 1.2, 0);
+    b.cyl('velvet', 0.07, 0.09, 0.07, 0, 0.93, 0, 12);
+    ctx.itemBake(p.item, 0, 1.2, 0, 0.4);
+    plaque(b, p.item, 0, 0.7, 0.352);
+  },
+  pet_shelf(b, p, ctx) {
+    b.shadow = true;
+    b.box('wood_dark', 2.0, 2.2, 0.06, 0, 1.1, -0.2);
+    for (const x of [-0.98, 0.98]) b.box('wood_dark', 0.05, 2.2, 0.42, x, 1.1, 0);
+    for (let i = 0; i < 3; i++) b.box('wood_mid', 1.95, 0.04, 0.4, 0, 0.5 + i * 0.6, 0);
+    b.box('teal_glow', 1.9, 0.015, 0.015, 0, 2.16, 0.2);
+    (p.items || []).forEach((id, i) => {
+      const x = -0.7 + (i % 4) * 0.47, y = 0.52 + Math.floor(i / 4) * 0.6;
+      // each pet lives in a glass jar
+      b.cyl('glass', 0.14, 0.14, 0.34, x, y + 0.19, 0.02, 14);
+      b.cyl('brass', 0.145, 0.145, 0.025, x, y + 0.37, 0.02, 14);
+      ctx.itemBake(id, x, y + 0.2, 0.02, 0.2);
+      plaque(b, id, x, y + 0.04, 0.215, 0, 0, 0.8);
+    });
+  },
+  tool_rack(b, p, ctx) {
+    b.shadow = true;
+    b.box('pegboard', 1.9, 1.3, 0.04, 0, 1.55, -0.1);
+    b.box('wood_dark', 1.96, 0.06, 0.08, 0, 2.22, -0.08);
+    b.box('wood_dark', 1.96, 0.06, 0.08, 0, 0.88, -0.08);
+    (p.items || []).forEach((id, i) => {
+      const x = -0.7 + (i % 4) * 0.47, y = 1.7 - Math.floor(i / 4) * 0.5;
+      b.cyl('steel', 0.006, 0.006, 0.08, x, y + 0.14, -0.04, 6, Math.PI / 2);
+      ctx.itemBake(id, x, y, -0.02, 0.28);
+      plaque(b, id, x, y - 0.19, -0.075, 0, 0, 0.8);
+    });
+  },
+  fitting_room(b, p, ctx) {
+    b.shadow = true;
+    for (const x of [-0.65, 0.65]) b.box('wood_dark', 0.06, 2.35, 1.4, x, 1.175, 0);
+    b.box('wood_dark', 1.36, 0.14, 0.1, 0, 2.3, 0.66);
+    b.cyl('brass', 0.012, 0.012, 1.3, 0, 2.2, 0.64, 8, 0, 0, Math.PI / 2);
+    b.geo(wavyCurtain(0.55, 2.05, 6, 0.045), 'curtain', -0.36, 1.16, 0.64);
+    // mirror with a brass frame, stool and a coat hook
+    b.box('brass', 0.66, 1.58, 0.03, 0, 1.25, -0.67);
+    b.box('mirror', 0.6, 1.5, 0.02, 0, 1.25, -0.655);
+    b.cyl('velvet', 0.16, 0.16, 0.06, 0.38, 0.46, -0.35, 14);
+    for (const [dx, dz] of [[-0.1, -0.1], [0.1, -0.1], [-0.1, 0.1], [0.1, 0.1]]) b.cyl('brass', 0.01, 0.01, 0.43, 0.38 + dx, 0.215, -0.35 + dz, 5);
+    b.cyl('brass', 0.008, 0.008, 0.08, 0.55, 1.75, -0.6, 5, Math.PI / 2);
+    b.sphere('bulb', 0.035, 0, 2.18, -0.55);
+    b.geo(new THREE.PlaneGeometry(0.6, 0.15), neonMat('FITTING', null, '#ffb0e0'), 0, 2.48, 0.72);
+  },
+  neon_sign(b, p) {
+    const w = p.small ? 1.1 : 2.6, h = w * 0.3125;
+    b.box('wood_dark', w + 0.14, h + 0.1, 0.04, 0, p.y || 3.1, 0.03);
+    b.geo(new THREE.PlaneGeometry(w, h), neonMat(p.text, p.sub, p.small ? '#80fff0' : '#c890ff'), 0, p.y || 3.1, 0.06);
+  },
+  ceiling_beams(b) {
+    // exposed beams with buzzing fluorescent tubes, like the old station lobby
+    for (let i = 0; i < 5; i++) {
+      const z = -4.8 + i * 2.4;
+      b.box('wood_dark', 12, 0.2, 0.16, 0, 3.88, z);
+    }
+    for (const x of [-3, 3]) b.box('wood_dark', 0.16, 0.16, 12, x, 3.76, 0);
+    for (const [x, z] of [[-3, -3.6], [3, -3.6], [-3, 1.2], [3, 1.2], [0, 3.6]]) {
+      b.box('metal_dark', 1.3, 0.05, 0.16, x, 3.66, z);
+      b.cyl('fluoro', 0.022, 0.022, 1.2, x, 3.62, z, 8, 0, 0, Math.PI / 2);
+    }
+  },
+  shop_rug(b) {
+    b.box('velvet', 4.6, 0.012, 1.3, 0, 0.007, -0.8);
+    b.box('brass', 4.6, 0.014, 0.03, 0, 0.008, -1.45);
+    b.box('brass', 4.6, 0.014, 0.03, 0, 0.008, -0.15);
+  },
+  shopkeeper(b, p, ctx) {
+    // the shopkeeper never moves while you look at it
+    b.cyl('wood_dark', 0.27, 0.31, 0.08, 0, 0.04, 0, 14);
+    ctx.mannequin(['tuxedo', 'cool_shades'], 0, 0.08, 0, { noHead: true });
+    ctx.shopkeeperHead(0, 1.68, 0);
   },
   shop_sign(b) {
-    const s = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshBasicMaterial({ map: sign('SHOP', '#ffd070', '#2a1408', 512, 128, 'bold 90px Georgia') }));
-    b.mesh(s, 0, 3.05, 0.02);
+    b.box('wood_dark', 1.74, 0.5, 0.04, 0, 3.05, 0.02);
+    b.geo(new THREE.PlaneGeometry(1.6, 0.5), neonMat('SHOP', null, '#c890ff'), 0, 3.05, 0.05);
   },
   pedestal(b, p, ctx) {
     b.cyl('metal_dark', 0.25, 0.3, 1.0, 0, 0.5, 0, 10);

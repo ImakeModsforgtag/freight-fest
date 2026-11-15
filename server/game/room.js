@@ -6,7 +6,7 @@ import * as store from '../store.js';
 import { config } from '../config.js';
 import {
   DOORS, DOOR_MAP, INTERACT_MAP, zoneAt, blocked, LEVELS, SPAWNS, SPAWN_YAW, TELEPORTS,
-  COLLECTIBLES, TRINKET_SPOTS, TRINKETS_PER_DAY, GRABBABLES, SOLID, doorBox, segmentHitsBox,
+  COLLECTIBLES, TRINKET_SPOTS, TRINKETS_PER_DAY, GRABBABLES, SOLID, doorBox, segmentHitsBox, reachFraction,
 } from '../../shared/world.js';
 import { ITEM_MAP } from '../../shared/catalog.js';
 import { DRAWINGS } from '../../shared/lore.js';
@@ -301,10 +301,23 @@ export class Room {
     }
 
     const hand = (h) => {
-      if (!Array.isArray(h) || h.length !== 7 || !h.every((v) => Number.isFinite(v))) return null;
-      const floor = LEVELS[p.lv].floor;
-      if (Math.hypot(h[0] - p.x, h[1] - (floor + p.hh), h[2] - p.z) > 1.8) return null;
-      return h;
+      // [x, y, z, qx, qy, qz, qw] plus optional [grip, trigger] finger curl (0..1)
+      if (!Array.isArray(h) || (h.length !== 7 && h.length !== 9) || !h.every((v) => Number.isFinite(v))) return null;
+      const L = LEVELS[p.lv];
+      const hy = L.floor + p.hh;
+      if (Math.hypot(h[0] - p.x, h[1] - hy, h[2] - p.z) > 1.8) return null;
+      const out = h.slice(0, 7);
+      // hands can't reach through walls, windows or closed doors, or below the floor / above the ceiling
+      const f = reachFraction(p.lv, p.x, p.z, h[0], h[2], this.doors, 0);
+      if (f < 1) {
+        const k = Math.max(0, f - 0.02);
+        out[0] = p.x + (h[0] - p.x) * k;
+        out[1] = hy + (h[1] - hy) * k;
+        out[2] = p.z + (h[2] - p.z) * k;
+      }
+      out[1] = Math.max(L.floor + 0.02, Math.min(L.ceil - 0.02, out[1]));
+      if (h.length === 9) out.push(Math.max(0, Math.min(1, h[7])), Math.max(0, Math.min(1, h[8])));
+      return out;
     };
     p.lh = p.vr ? hand(d.lh) : null;
     p.rh = p.vr ? hand(d.rh) : null;
@@ -530,9 +543,12 @@ export class Room {
         return ok({ ui: 'staff' });
       case 'keypad':
         return ok({ ui: 'keypad', target: it.target, digits: it.digits, id: it.id });
+      case 'shop':
+        return ok({ ui: 'shop', item: it.item || null });
+      case 'wardrobe':
+        return ok({ ui: 'wardrobe' });
       case 'clock':
       case 'computer':
-      case 'shop':
       case 'leaderboard':
       case 'monitors':
       case 'map':

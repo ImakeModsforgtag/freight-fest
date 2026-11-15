@@ -2,7 +2,7 @@
 // validates every purchase / equip against it. Each item has a procedural 3D model on the
 // client (public/js/cosmetics.js) keyed by `model`.
 //
-// slot: head | back | body | hands | aura | armor | tool
+// slot: head | face | back | body | hands | aura | companion | trail | armor | tool
 // shop: true  -> sold in the Shop for `price` gold
 // minRole     -> staff-only item (server enforces)
 // source      -> how a non-shop item is obtained
@@ -21,6 +21,30 @@ export const ITEMS = [
   I('top_hat', 'Top Hat', 'head', 350, 'A dusty top hat from the previous owner\'s closet.'),
   I('cat_ears', 'Cat Ears', 'head', 200, 'Black cat ears. Nine lives not included.'),
   I('ghost_hood', 'Ghost Hood', 'head', 400, 'A tattered white sheet hood with eye holes.', { rarity: 'rare' }),
+  I('miner_helmet', 'Miner Helmet', 'head', 150, 'A dented yellow hard hat with a working lamp on the front.'),
+  I('vhs_head', 'VHS Head', 'head', 950, 'Your head is an old TV that only plays static. Please be kind, rewind.', { rarity: 'epic' }),
+  I('conductor_cap', 'Conductor Cap', 'head', 180, 'Navy cap with a brass FREIGHT badge. All aboard.'),
+  I('beanie', 'Night Shift Beanie', 'head', 120, 'A warm knit beanie for cold nights in the yard.'),
+  I('cowboy_hat', 'Cowboy Hat', 'head', 260, 'A wide brimmed leather hat. Yeehaw, quietly.'),
+  I('wizard_hat', 'Wizard Hat', 'head', 520, 'A tall starry hat. Spells not included.', { rarity: 'rare' }),
+  I('traffic_cone', 'Traffic Cone', 'head', 90, 'Orange traffic cone. Fredrick will think you are road work.'),
+  I('antlers', 'Antlers', 'head', 380, 'Big branching antlers. Mind the doorframes.', { rarity: 'rare' }),
+  I('party_hat', 'Party Hat', 'head', 80, 'A striped paper cone hat. Every night is a party if you survive it.'),
+  I('viking_helmet', 'Viking Helmet', 'head', 640, 'An iron helmet with curved horns.', { rarity: 'rare' }),
+  I('astronaut_helmet', 'Astronaut Helmet', 'head', 900, 'A glass bubble helmet with a gold visor rim.', { rarity: 'epic' }),
+  I('chef_hat', 'Chef Hat', 'head', 140, 'A tall white toque. Something smells good in the basement.'),
+
+  // FACE
+  I('plague_mask', 'Plague Mask', 'face', 520, 'A long beaked leather mask with brass goggles.', { rarity: 'rare' }),
+  I('broken_doll', 'Broken Doll Face', 'face', 400, 'A cracked porcelain doll face with painted cheeks.', { rarity: 'rare' }),
+  I('hockey_mask', 'Hockey Mask', 'face', 350, 'A scuffed white goalie mask with red marks.'),
+  I('gas_mask', 'Gas Mask', 'face', 450, 'Rubber gas mask with round lenses and a filter can.', { rarity: 'rare' }),
+  I('clown_nose', 'Clown Nose', 'face', 60, 'A squishy red nose. Honk.'),
+  I('fake_mustache', 'Fake Mustache', 'face', 90, 'A magnificent fake mustache. Nobody will recognize you.'),
+  I('cool_shades', 'Cool Shades', 'face', 160, 'Dark sunglasses. You can barely see the monsters, which helps.'),
+  I('eye_patch', 'Eye Patch', 'face', 110, 'A black leather eye patch. Arr.'),
+  I('bandit_mask', 'Bandit Mask', 'face', 140, 'A black domino mask, like a raccoon on a heist.'),
+  I('goat_mask', 'Goat Mask', 'face', 1100, 'A furry goat face with little horns. Fredrick takes this very personally.', { rarity: 'epic' }),
 
   // BACK
   I('mini_backpack', 'Mini Backpack', 'back', 150, 'A tiny canvas backpack for tiny supplies.'),
@@ -28,6 +52,14 @@ export const ITEMS = [
   I('glowing_cape', 'Glowing Cape', 'back', 900, 'A cape lined with soft glowing thread.', { rarity: 'rare' }),
   I('skeleton_backpack', 'Skeleton Backpack', 'back', 500, 'A ribcage you wear as a backpack. Spooky AND practical.', { rarity: 'rare' }),
   I('tiny_stuffed_animal', 'Tiny Stuffed Koala', 'back', 250, 'A tiny plush koala that rides on your shoulder. It is NOT Gary. Probably.'),
+  I('glowstick_pack', 'Glowstick Pack', 'back', 360, 'A backpack bristling with glowing sticks in every color.', { rarity: 'rare' }),
+  I('rail_pack', 'Rail Pack', 'back', 180, 'Canvas rail worker pack with a coiled rope and a lantern hook.'),
+  I('shadow_cloak', 'Shadow Cloak', 'back', 640, 'A long tattered black cloak that drifts behind you.', { rarity: 'rare' }),
+  I('teddy_backpack', 'Teddy Backpack', 'back', 300, 'A worn teddy bear backpack with one button eye.'),
+  I('angel_wings', 'Angel Wings', 'back', 1300, 'Soft white feathered wings with a faint glow.', { rarity: 'epic' }),
+  I('bat_wings', 'Bat Wings', 'back', 700, 'Small leathery bat wings that twitch when you move.', { rarity: 'rare' }),
+  I('jetpack', 'Broken Jetpack', 'back', 1100, 'Twin tank jetpack that sputters little flames. Does not fly. We checked.', { rarity: 'epic' }),
+  I('guitar', 'Old Guitar', 'back', 450, 'An acoustic guitar slung on your back for campfire songs.'),
 
   // BODY
   I('flannel_outfit', 'Flannel Outfit', 'body', 200, 'A worn red flannel shirt and jeans.'),
@@ -36,6 +68,25 @@ export const ITEMS = [
   I('halloween_costume', 'Skeleton Costume', 'body', 600, 'Classic glow-in-the-dark bones costume.', { rarity: 'rare' }),
   I('survivor_outfit', 'Survivor Outfit', 'body', 500, 'Patched jacket, straps, and a utility belt.'),
   I('neon_outfit', 'Neon Outfit', 'body', 800, 'Bright neon stripes. Impossible to hide in. Brave choice.', { rarity: 'rare' }),
+  I('freight_uniform', 'Freight Uniform', 'body', 200, 'Orange hi vis vest over a grey work shirt. Official Freight Fest night crew.'),
+  I('ghost_hunter', 'Ghost Hunter', 'body', 480, 'Tan jumpsuit with a proton pack style harness and lots of gadgets.', { rarity: 'rare' }),
+  I('hazmat_suit', 'Hazmat Suit', 'body', 680, 'A yellow full body hazmat suit with black boots and tape seams.', { rarity: 'rare' }),
+  I('mascot_costume', 'Mascot Costume', 'body', 1050, 'A fuzzy purple mascot suit with a big belly and floppy feet. Creepy at night.', { rarity: 'epic' }),
+  I('frozen_explorer', 'Frozen Explorer', 'body', 560, 'A frosty parka with a fur hood trim and icicles on the sleeves.', { rarity: 'rare' }),
+  I('conductor_uniform', 'Conductor Uniform', 'body', 340, 'Navy double breasted coat with brass buttons and a pocket watch chain.'),
+  I('night_janitor', 'Night Janitor', 'body', 260, 'Grey coveralls with a name tag, a key ring and a mop bucket attitude.'),
+  I('scarecrow', 'Scarecrow', 'body', 520, 'Patched burlap and straw sticking out of every seam.', { rarity: 'rare' }),
+  I('yellow_raincoat', 'Yellow Raincoat', 'body', 300, 'A shiny yellow raincoat and rubber boots. Very horror movie.'),
+  I('plague_doctor', 'Plague Doctor Robe', 'body', 760, 'A long black waxed robe with a leather belt and pouches.', { rarity: 'rare' }),
+  I('astronaut_suit', 'Astronaut Suit', 'body', 1200, 'A white space suit with patches, hoses and a chest control panel.', { rarity: 'epic' }),
+  I('pajamas', 'Pajamas', 'body', 120, 'Blue striped pajamas. You were NOT ready for tonight.'),
+  I('tuxedo', 'Tuxedo', 'body', 650, 'A sharp black tuxedo with a bow tie. Dressed for the end.', { rarity: 'rare' }),
+  I('firefighter', 'Firefighter Gear', 'body', 580, 'Heavy tan turnout coat with reflective stripes.', { rarity: 'rare' }),
+  I('creepy_clown', 'Creepy Clown', 'body', 900, 'A baggy polka dot clown suit with a ruffled collar and big buttons.', { rarity: 'epic' }),
+  I('cowboy_outfit', 'Cowboy Outfit', 'body', 420, 'Leather vest, bandana, belt buckle and boots.'),
+  I('ninja_suit', 'Ninja Suit', 'body', 600, 'All black wraps with a red sash. Perfect for hiding from Fredrick.', { rarity: 'rare' }),
+  I('letterman_jacket', 'Letterman Jacket', 'body', 380, 'A varsity jacket with a big F on the chest.'),
+  I('sweater_vest', 'Sweater Vest', 'body', 150, 'A cozy argyle sweater vest over a collared shirt.'),
 
   // HANDS
   I('glowing_gloves', 'Glowing Gloves', 'hands', 400, 'Gloves that glow a soft cyan.', { rarity: 'rare' }),
@@ -45,6 +96,37 @@ export const ITEMS = [
   I('blue_gloves', 'Blue Gloves', 'hands', 100, 'Plain blue gloves.'),
   I('purple_gloves', 'Purple Gloves', 'hands', 100, 'Plain purple gloves.'),
   I('yellow_gloves', 'Yellow Gloves', 'hands', 100, 'Plain yellow gloves.'),
+  I('green_gloves', 'Green Gloves', 'hands', 100, 'Plain green gloves.'),
+  I('white_gloves', 'White Gloves', 'hands', 150, 'Clean white cartoon gloves.'),
+  I('work_gloves', 'Work Gloves', 'hands', 120, 'Tan leather work gloves, worn soft.'),
+  I('claw_gloves', 'Claw Gloves', 'hands', 480, 'Furry monster gloves with long claws.', { rarity: 'rare' }),
+  I('gold_gloves', 'Gold Gloves', 'hands', 900, 'Shiny solid gold gloves. Very heavy, very rich.', { rarity: 'epic' }),
+  I('skeleton_gloves', 'Bone Gloves', 'hands', 260, 'Black gloves with glowing bone prints.'),
+
+  // AURA
+  I('flickering_halo', 'Flickering Halo', 'aura', 1500, 'A halo above your head that buzzes and flickers like an old fluorescent tube.', { rarity: 'legendary' }),
+  I('firefly_swarm', 'Firefly Swarm', 'aura', 700, 'Little glowing fireflies drift around you.', { rarity: 'rare' }),
+  I('rain_cloud', 'Rain Cloud', 'aura', 650, 'A small grey cloud that follows you and drizzles. Relatable.', { rarity: 'rare' }),
+  I('ghost_orbs', 'Ghost Orbs', 'aura', 800, 'Pale orbs that orbit you slowly.', { rarity: 'epic' }),
+  I('snow_aura', 'Snow Flurry', 'aura', 500, 'Snowflakes swirl around you all year.'),
+
+  // COMPANIONS (float beside you)
+  I('haunted_lantern', 'Haunted Lantern', 'companion', 700, 'A lantern that floats beside you with a little ghost flame inside.', { rarity: 'rare' }),
+  I('ghost_buddy', 'Ghost Buddy', 'companion', 900, 'A tiny friendly ghost that bobs along with you.', { rarity: 'epic' }),
+  I('crow_companion', 'Crow', 'companion', 600, 'A black crow that hovers by your shoulder and judges everyone.', { rarity: 'rare' }),
+  I('bat_companion', 'Pet Bat', 'companion', 550, 'A small bat that flutters next to you.', { rarity: 'rare' }),
+  I('pumpkin_spirit', 'Pumpkin Spirit', 'companion', 480, 'A little floating jack o lantern with a grin.'),
+  I('glow_wisp', 'Glow Wisp', 'companion', 750, 'A drifting blue wisp of light.', { rarity: 'rare' }),
+  I('rubber_duck', 'Rubber Duck', 'companion', 150, 'A floating rubber duck. Squeak.'),
+  I('mini_ufo', 'Mini UFO', 'companion', 1250, 'A tiny flying saucer with a tractor beam. It is watching too.', { rarity: 'epic' }),
+
+  // TRAILS (left behind as you walk)
+  I('ghostly_trail', 'Ghostly Trail', 'trail', 600, 'Pale ghostly wisps trail behind you.', { rarity: 'rare' }),
+  I('ember_trail', 'Ember Trail', 'trail', 700, 'Glowing embers drift up from your footsteps.', { rarity: 'rare' }),
+  I('bubble_trail', 'Bubble Trail', 'trail', 300, 'Soap bubbles float behind you.'),
+  I('muddy_footprints', 'Muddy Footprints', 'trail', 250, 'You leave muddy footprints everywhere. The house hates you.'),
+  I('star_trail', 'Star Trail', 'trail', 800, 'Tiny golden stars sparkle behind you.', { rarity: 'epic' }),
+  I('leaf_trail', 'Autumn Leaves', 'trail', 350, 'Orange and red leaves swirl behind you.'),
 
   // TOOLS
   I('flashlight', 'Flashlight', 'tool', 100, 'A heavy metal flashlight. Fredrick hates it pointed at his eyes.'),
@@ -87,7 +169,10 @@ export const ITEMS = [
 ];
 
 export const ITEM_MAP = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
-export const SLOTS = ['head', 'back', 'body', 'hands', 'aura', 'armor', 'tool'];
+export const SLOTS = ['head', 'face', 'back', 'body', 'hands', 'aura', 'companion', 'trail', 'armor', 'tool'];
+export const SLOT_NAMES = {
+  head: 'Head', face: 'Face', back: 'Back', body: 'Outfit', hands: 'Hands', aura: 'Aura', companion: 'Pet', trail: 'Trail', armor: 'Armor', tool: 'Tool',
+};
 export const STARTER_ITEMS = ['gold_blaster'];
 export const STAFF_GRANTS = ['staff_kick_hammer'];
 

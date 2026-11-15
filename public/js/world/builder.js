@@ -10,14 +10,14 @@ import { Avatar } from '../characters.js';
 
 const ZONE_FLOOR = {
   main_room: 'wood_floor', rear_hall: 'wood_floor', library: 'wood_floor', secret_room: 'wood_floor',
-  vault_room: 'metal_dark', staff_room: 'metal_dark', shop: 'wood_floor', playroom: 'carpet',
+  vault_room: 'metal_dark', staff_room: 'metal_dark', shop: 'shop_floor', playroom: 'carpet',
   basement_main: 'concrete', drawing_storage: 'concrete', boiler_room: 'concrete_dark',
   bunker_entrance: 'concrete_dark', bunker_hall: 'tile', bunker_lab_a: 'tile', bunker_storage: 'concrete',
   bunker_research: 'tile', bunker_control: 'tile', bunker_lab_b: 'tile', bunker_vault: 'metal_dark',
 };
 const ZONE_CEIL = {
   main_room: 'plaster', rear_hall: 'plaster', library: 'plaster', secret_room: 'plaster', vault_room: 'metal',
-  staff_room: 'metal', shop: 'plaster', playroom: 'plaster',
+  staff_room: 'metal', shop: 'shop_ceiling', playroom: 'plaster',
 };
 
 let cobwebsReady = false;
@@ -236,13 +236,26 @@ export class Level {
       batch.add(outer, 'grass', new THREE.Matrix4().compose(new THREE.Vector3(0, -0.04, 20), new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), new THREE.Vector3(1, 1, 1)));
     }
 
-    // props
+    // props. The shop is dense (dozens of dressed mannequins), so it gets its own batch that is
+    // hidden whenever the player is somewhere it can't be seen from (see cull()).
+    const shopBatch = new Batch();
+    this.shopGroup = new THREE.Group();
+    this.shopGroup.name = 'shop';
+    const dynShop = (parentMatrix) => (obj) => {
+      const holder = new THREE.Group();
+      holder.matrixAutoUpdate = false;
+      holder.matrix.copy(parentMatrix);
+      holder.add(obj);
+      this.shopGroup.add(holder);
+      holder.updateMatrixWorld(true);
+    };
     for (const p of PROPS) {
       if (p.lv !== lv) continue;
       const fn = PROP_BUILDERS[p.type];
       if (!fn) continue;
-      const pb = new PB(batch, p.x, L.floor, p.z, p.rot, null);
-      pb.dyn = dyn(pb.base);
+      const inShop = lv === 'surface' && p.x > 7.9 && p.x < 20.1 && p.z > -12.1 && p.z < 0.1;
+      const pb = new PB(inShop ? shopBatch : batch, p.x, L.floor, p.z, p.rot, null);
+      pb.dyn = inShop ? dynShop(pb.base) : dyn(pb.base);
       try {
         fn(pb, p, this.propCtx(pb, p));
       } catch (err) {
@@ -250,6 +263,8 @@ export class Level {
       }
     }
     batch.build(this.group);
+    shopBatch.build(this.shopGroup);
+    this.group.add(this.shopGroup);
 
     // doors
     for (const d of DOORS) {
@@ -418,24 +433,104 @@ export class Level {
         pb.mesh(m, x, y + (onShelf ? 0.12 : 0), z, 0, Math.PI, 0);
         if (spin) self.anims.push((dt) => (m.rotation.y += dt * 0.8));
       },
-      mannequin(itemId, x, y, z) {
+      // A store mannequin wearing one item (or a list of items). It is baked into the static batch,
+      // so even a room full of mannequins costs only a few draw calls.
+      // Bake a display model of an item into the static batch (no extra draw calls).
+      itemBake(itemId, x, y, z, size, ry = 0) {
+        const m = buildDisplayModel(itemId, size);
+        if (!m) return;
+        m.updateMatrixWorld(true);
+        const base = pb.local(x, y, z, 0, Math.PI + ry, 0);
+        const visible = (o) => { while (o) { if (!o.visible) return false; o = o.parent; } return true; };
+        m.traverse((o) => {
+          if (!o.isMesh || o.isSkinnedMesh || !visible(o)) return;
+          pb.batch.add(o.geometry.clone(), o.material, new THREE.Matrix4().multiplyMatrices(base, o.matrixWorld));
+        });
+      },
+      // The shopkeeper's head is the only moving part: it turns toward you when you look away.
+      shopkeeperHead(x, y, z) {
+        const head = new THREE.Group();
+        const plain = colorMat(0xd8d0c4, { roughness: 0.45 });
+        const egg = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), plain);
+        egg.scale.set(0.92, 1.12, 1);
+        head.add(egg);
+        const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.26, 16), colorMat(0x141414));
+        brim.position.y = 0.26;
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.015, 18), colorMat(0x141414));
+        rim.position.y = 0.14;
+        head.add(brim, rim);
+        for (const sx of [-1, 1]) {
+          const eye = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), glowMat(0xc890ff, 2.5));
+          eye.position.set(sx * 0.045, 0.02, -0.125);
+          eye.visible = false;
+          head.add(eye);
+        }
+        pb.mesh(head, x, y, z, 0, Math.PI, 0);
+        self.refs.shopkeeper = { head, eyes: head.children.slice(-2), yaw: Math.PI, baseYaw: new THREE.Euler().setFromRotationMatrix(pb.base).y, world: new THREE.Vector3() };
+      },
+      mannequin(itemId, x, y, z, opts = {}, rotY = Math.PI) {
+        if (typeof opts !== 'object' || !opts) opts = {};
         const a = new Avatar({ id: 7, name: '', level: 1, equipped: {} });
         const eq = {};
-        if (itemId) eq[(itemId.endsWith('_armor') ? 'armor' : null) || guessSlot(itemId)] = itemId;
+        for (const id of [].concat(itemId || [])) eq[guessSlot(id)] = id;
         a.setEquipped(eq);
         a.root.remove(a.tag);
-        a.headMesh.children.forEach((c) => (c.material = colorMat(0xc8c0b0)));
-        a.base.children.forEach((c) => { if (c.material) c.material = colorMat(0xb8b0a0); });
+        a.handL.visible = a.handR.visible = false;
+        a.trailFx.visible = false;
+        const plain = colorMat(0xd8d0c4, { roughness: 0.45 });
+        for (const m of a.figure.parts.skin) m.material = plain;
+        if (!eq.body && !eq.armor) a.figure.setMaterialAll(plain);
+        if (opts.noHead) a.head.visible = false;
+        else if (a.headMesh.visible) {
+          a.headMesh.visible = false;
+          const egg = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), plain);
+          egg.scale.set(0.92, 1.12, 1);
+          a.head.add(egg);
+        }
+        // simple mannequin hands at the hips
+        for (const s of [-1, 1]) {
+          const h = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.08, 4, 8), plain);
+          h.position.set(s * 0.24, 0.98, -0.02);
+          h.rotation.z = s * 0.15;
+          a.body.add(h);
+        }
         a.update(0.016, 0);
         a.root.position.set(0, 0, 0);
-        a.handL.position.set(-0.32, 0.95, 0.02);
-        a.handR.position.set(0.32, 0.95, 0.02);
-        pb.mesh(a.root, x, y, z, 0, Math.PI, 0);
+        a.root.updateMatrixWorld(true);
+        const visible = (o) => { while (o) { if (!o.visible) return false; o = o.parent; } return true; };
+        const base = pb.local(x, y, z, 0, rotY, 0);
+        a.root.traverse((o) => {
+          if (!o.isMesh || o.isSkinnedMesh || !visible(o)) return;
+          const m = new THREE.Matrix4().multiplyMatrices(base, o.matrixWorld);
+          pb.batch.add(o.geometry.clone(), o.material, m, { shadow: true });
+        });
       },
     };
   }
 
+  // Hide the shop's dense contents unless the viewer is somewhere they could be seen from.
+  cull(x, z) {
+    if (!this.shopGroup) return;
+    this.shopGroup.visible = this.lv === 'surface' && z < 2.4 && x > -20.5 && x < 20.5 && z > -12.5;
+  }
+
   update(dt, t) {
+    const sk = this.refs.shopkeeper;
+    const viewer = this.hooks?.viewer?.();
+    if (sk && viewer && this.shopGroup?.visible) {
+      // only turns while unobserved, and only toward you
+      sk.head.getWorldPosition(sk.world);
+      const to = new THREE.Vector3().subVectors(viewer.pos, sk.world);
+      const dist = to.length();
+      to.normalize();
+      const seen = viewer.dir.dot(to.clone().negate()) > Math.cos(0.75);
+      const wrap = (a) => ((((a + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
+      // head can twist up to ~110 degrees from the body, which is already too far for a person
+      const want = Math.PI + Math.max(-1.9, Math.min(1.9, wrap(Math.atan2(-to.x, -to.z) - sk.baseYaw - Math.PI)));
+      if (!seen && dist < 14) sk.yaw += wrap(want - sk.yaw) * Math.min(1, dt * 1.5);
+      sk.head.rotation.y = sk.yaw;
+      sk.eyes.forEach((e) => (e.visible = !seen && dist < 6));
+    }
     for (const d of this.doors.values()) d.update(dt);
     for (const fn of this.anims) fn(dt, t);
     for (const s of this.refs.swings) s.sw.rotation.x = Math.sin(t * 0.9 + s.phase) * 0.18 * (this.hooks?.windStrength?.() ?? 1);

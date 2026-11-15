@@ -1,6 +1,6 @@
 // Unit tests for server-side game logic that depends on the clock or geometry.
 import { isFredrickAwakeAt, localMinutes, Fredrick } from '../server/game/fredrick.js';
-import { blocked, zoneAt, SOLID, DOORS, INTERACTABLES, PROPS, propColliders, COLLECTIBLES, TRINKET_SPOTS, GARY_NODES, GARY_EDGES, LEVELS } from '../shared/world.js';
+import { blocked, reachFraction, zoneAt, SOLID, DOORS, INTERACTABLES, PROPS, propColliders, COLLECTIBLES, TRINKET_SPOTS, GARY_NODES, GARY_EDGES, LEVELS } from '../shared/world.js';
 import { levelForXp, xpForLevel } from '../shared/levels.js';
 import { dailyChallengeIds } from '../shared/achievements.js';
 import { can, canActOn } from '../shared/roles.js';
@@ -56,5 +56,11 @@ check('Daily challenges: three picked deterministically per day', dailyChallenge
 check('Permissions: moderator can kick, cannot give coins', can('MODERATOR', 'kick') && !can('MODERATOR', 'currency'));
 check('Permissions: admin opens vault, cannot change roles', can('ADMIN', 'vault') && !can('ADMIN', 'roles'));
 check('Permissions: staff cannot act on staff; nobody acts on owner', !canActOn('STAFF', 'STAFF') && !canActOn('ADMIN', 'OWNER') && canActOn('OWNER', 'ADMIN'));
+// VR hands stop at walls: main room (x=0) reaching west into the library wall at x=-8
+const reachWall = reachFraction('surface', -7.5, -10, -8.6, -10, {}, 0.055);
+check('Hand reach stops at a wall', reachWall < 1 && -7.5 + (-1.1 * reachWall) > -8.0, reachWall.toFixed(3));
+check('Hand reach in open space is not clamped', reachFraction('surface', 0, -6, 0.6, -6.5, {}, 0.055) === 1);
+check('Hand reach stops at a closed door, passes an open one', reachFraction('surface', -7.4, 7, -8.6, 7, { staff: false }, 0.055) < 1 && reachFraction('surface', -7.4, 7, -8.6, 7, { staff: true }, 0.055) === 1);
+check('Hand reach stops at window glass', reachFraction('surface', 5.5, -11.4, 5.5, -12.6, {}, 0.055) < 1);
 console.log(`\n${pass}/${pass + fail} unit checks passed`);
 process.exit(fail ? 1 : 0);

@@ -1,8 +1,8 @@
 // Desktop + WebXR input, locomotion, collision and targeting.
 import * as THREE from 'three';
-import { LEVELS, DOORS, doorBox, zoneAt, PLAYER_R, SPAWN_YAW, blocked } from '/shared/world.js';
+import { LEVELS, DOORS, doorBox, zoneAt, PLAYER_R, SPAWN_YAW, blocked, reachFraction } from '/shared/world.js';
 import { settings } from './settings.js';
-import { makeHand } from './characters.js';
+import { makeHand } from './hands.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _v = new THREE.Vector3();
@@ -61,20 +61,21 @@ export class Controls {
       line.scale.z = 3;
       line.visible = false;
       ray.add(line);
-      const c = { i, ray, grip, line, side: null, source: null, hand: null };
+      // anchor: follows the grip, but is pulled back when the hand would go through a wall
+      const anchor = new THREE.Group();
+      grip.add(anchor);
+      const c = { i, ray, grip, anchor, line, side: null, source: null, hand: null, blockedT: 0 };
       ray.addEventListener('connected', (e) => {
         c.source = e.data;
         c.side = e.data.handedness;
         if (!c.hand) {
           c.hand = makeHand(c.side);
-          c.hand.rotation.set(-0.3, 0, c.side === 'left' ? 0.4 : -0.4);
-          c.hand.position.set(0, -0.01, 0.05);
-          grip.add(c.hand);
+          anchor.add(c.hand);
           if (c.side === 'right') {
             c.toolSlot = new THREE.Group();
             c.toolSlot.rotation.x = -0.6;
             c.toolSlot.position.set(0, 0.0, -0.02);
-            grip.add(c.toolSlot);
+            anchor.add(c.toolSlot);
             this.game.refreshLocalTool();
           }
           this.game.refreshLocalGloves();
@@ -224,11 +225,49 @@ export class Controls {
     return [x, z];
   }
 
+  // World position of a VR hand after wall clamping (use this instead of the raw grip).
+  handPos(c, out = new THREE.Vector3()) {
+    return c.anchor.getWorldPosition(out);
+  }
+
+  // Keep hands (and held tools) on this side of walls, windows, closed doors, floor and ceiling.
+  // The test runs from the head to the hand, so reaching around a corner or over a counter still
+  // works, but pushing a hand into a wall stops it at the surface like a real hand would.
+  clampHands() {
+    const g = this.game;
+    const L = LEVELS[g.lv];
+    if (!L) return;
+    const head = this.getHead(new THREE.Vector3());
+    for (const c of this.ctrl) {
+      if (!c.source) continue;
+      c.anchor.position.set(0, 0, 0);
+      c.grip.updateWorldMatrix(true, false);
+      const p = _v.setFromMatrixPosition(c.grip.matrixWorld);
+      const pad = c.toolSlot && c.toolSlot.children.length ? 0.1 : 0.055;
+      const f = reachFraction(g.lv, head.x, head.z, p.x, p.z, g.doors, pad);
+      let x = p.x, y = p.y, z = p.z;
+      if (f < 1) {
+        const k = Math.max(0, f - 0.01);
+        x = head.x + (p.x - head.x) * k;
+        y = head.y + (p.y - head.y) * k;
+        z = head.z + (p.z - head.z) * k;
+      }
+      y = Math.max(L.floor + 0.04, Math.min(L.ceil - 0.04, y));
+      c.blockedT = f < 1 || y !== p.y ? Math.min(1, c.blockedT + 0.2) : Math.max(0, c.blockedT - 0.1);
+      if (x !== p.x || y !== p.y || z !== p.z) {
+        const local = c.grip.worldToLocal(new THREE.Vector3(x, y, z));
+        c.anchor.position.copy(local);
+      }
+      c.anchor.updateMatrixWorld(true);
+    }
+  }
+
   // ---------- per-frame ----------
   update(dt) {
     const g = this.game;
+    if (this.vr) this.clampHands();
     if (!g.started || g.frozen) { this.moving = 0; return; }
-    if (this.vr) this.updateVR(dt);
+    if (this.vr) { this.updateVR(dt); this.clampHands(); } // again after the rig moved
     else this.updateDesktop(dt);
     this.vignette.material.opacity = this.vr && settings.vignette ? Math.min(0.85, Math.max(this.moving, this.turning) * 0.85) : 0;
     this.vignette.visible = this.vignette.material.opacity > 0.01;
@@ -293,10 +332,17 @@ export class Controls {
       return !now && prev;
     };
     // hands animation + hand speed (for the kick hammer swing)
+    // Touch sensors: the thumb lifts off the buttons and the index points when they are not touched.
+    // Some controllers never report touch, so only use it once a touch has actually been seen.
+    const touched = (c, i) => !!gp(c)?.buttons[i]?.touched;
     for (const c of [left, right]) {
       if (!c?.hand) continue;
-      c.hand.userData.setCurl(val(c, 1), val(c, 0));
-      const p = c.grip.getWorldPosition(new THREE.Vector3());
+      const thumbTouch = touched(c, 3) || touched(c, 4) || touched(c, 5) || touched(c, 6);
+      const indexTouch = touched(c, 0);
+      if ((thumbTouch && !btn(c, 3) && !btn(c, 4) && !btn(c, 5)) || (indexTouch && !btn(c, 0))) this.touchSeen = true;
+      c.curl = [val(c, 1), val(c, 0)];
+      c.hand.userData.setCurl(c.curl[0], c.curl[1], this.touchSeen ? { thumbDown: thumbTouch || val(c, 1) > 0.5, point: !indexTouch && val(c, 0) < 0.05 } : {});
+      const p = this.handPos(c);
       this.handVel[c.i] = p.distanceTo(this.lastHandPos[c.i]) / Math.max(dt, 1e-3);
       this.lastHandPos[c.i].copy(p);
     }

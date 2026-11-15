@@ -1,7 +1,8 @@
 // Particles, floating text, dust, fire/steam emitters and the jumpscare.
 import * as THREE from 'three';
 import { canvasTexture } from './textures.js';
-import { buildGary, buildFredrick } from './characters.js';
+import { buildGary } from './characters.js';
+import { buildFredrick, animateFredrick } from './fredrick.js';
 
 const dotTex = canvasTexture(64, 64, (ctx, w, h) => {
   const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
@@ -197,9 +198,10 @@ export class Jumpscare {
       this.gary.root.position.set(jitter, -1.0 + lunge * 0.1, -1.6 + lunge * 0.95);
       this.gary.head.rotation.z = Math.sin(t * 40) * 0.2;
     } else {
-      this.fred.root.position.set(jitter, -2.05 + lunge * 0.12, -1.2 + lunge * 0.62);
-      this.fred.jaw.position.y = -0.13 - Math.abs(Math.sin(t * 25)) * 0.05;
-      this.fred.head.rotation.z = Math.sin(t * 30) * 0.15;
+      animateFredrick(this.fred, 'chase', 0, dt, t, null);
+      this.fred.root.position.set(jitter, -1.95 + lunge * 0.12, -1.25 + lunge * 0.6);
+      this.fred.jaw.rotation.x = 0.45 + Math.abs(Math.sin(t * 25)) * 0.25;
+      this.fred.head.rotation.z += Math.sin(t * 30) * 0.15;
     }
     this.flash.material.opacity = t < 1.4 ? 0.25 + Math.abs(Math.sin(t * 30)) * 0.35 : Math.max(0, 0.6 - (t - 1.4) * 1.5);
     if (t > 1.5) this.gary.root.visible = this.fred.root.visible = false;

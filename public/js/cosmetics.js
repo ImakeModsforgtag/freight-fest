@@ -5,6 +5,9 @@
 import * as THREE from 'three';
 import { colorMat, glowMat, mat } from './textures.js';
 import { ITEM_MAP } from '/shared/catalog.js';
+import { OUTFITS, armorSet, staffCape } from './wardrobe.js';
+import { ACCESSORIES, NEW_GLOVES, trailPreview } from './accessories.js';
+import { makeBody, clothMat } from './body.js';
 
 const M = (c, o) => colorMat(c, o);
 const G = (c, i) => glowMat(c, i);
@@ -26,44 +29,12 @@ function ear(color, inner, x, rz, h = 0.22) {
   return group(cone(0.05, h, M(color), x, 0.2, 0, 0, 0, rz), cone(0.03, h * 0.75, M(inner), x, 0.19, -0.012, 0, 0, rz));
 }
 
-function torsoShell(color, { glowColor = null, r = 0.235 } = {}) {
-  const g = group(mesh(new THREE.CapsuleGeometry(r, 0.42, 6, 12), M(color), 0, 1.15, 0));
-  g.add(mesh(new THREE.CapsuleGeometry(0.085, 0.62, 4, 8), M(color), -0.1, 0.45, 0));
-  g.add(mesh(new THREE.CapsuleGeometry(0.085, 0.62, 4, 8), M(color), 0.1, 0.45, 0));
-  if (glowColor) {
-    g.add(box(0.03, 0.4, 0.02, G(glowColor, 2), 0, 1.18, -r - 0.005));
-    g.add(tor(r + 0.003, 0.012, G(glowColor, 2), 0, 0.92, 0, Math.PI / 2));
-  }
-  g.userData.bodyShell = true;
-  return g;
-}
-
-function armorSet(main, trim, glow, opts = {}) {
-  const g = torsoShell(main, { r: 0.25 });
-  g.add(box(0.5, 0.12, 0.3, M(trim, { metalness: 0.7, roughness: 0.3 }), 0, 1.42, 0));
-  for (const s of [-1, 1]) {
-    g.add(sph(0.12, M(trim, { metalness: 0.7, roughness: 0.3 }), s * 0.28, 1.4, 0, 0, 0, 0));
-    g.add(box(0.12, 0.16, 0.14, M(trim), s * 0.1, 0.08, -0.02));
-  }
-  g.add(box(0.04, 0.5, 0.02, G(glow, 2.4), 0, 1.15, -0.258));
-  g.add(tor(0.26, 0.015, G(glow, 2.4), 0, 0.95, 0, Math.PI / 2));
-  const helmet = group(
-    sph(0.19, M(main, { metalness: 0.6, roughness: 0.35 }), 0, 0.02, 0),
-    box(0.26, 0.05, 0.05, G(glow, 3), 0, 0.02, -0.17),
-  );
-  if (opts.horns) helmet.add(cone(0.04, 0.2, M(trim), -0.12, 0.2, 0, 0, 0, 0.4), cone(0.04, 0.2, M(trim), 0.12, 0.2, 0, 0, 0, -0.4));
-  if (opts.crest) helmet.add(box(0.03, 0.12, 0.3, M(trim), 0, 0.2, 0));
-  helmet.userData.headAnchor = true;
-  g.userData.helmet = helmet;
-  return g;
-}
-
 function gloves(color, opts = {}) {
   // returns a function that decorates a hand group
   return (hand) => {
-    const m = opts.glow ? G(color, 1.6) : M(color, opts.metal ? { metalness: 0.8, roughness: 0.25 } : {});
+    const m = opts.glow ? G(color, 1.6) : M(color, opts.metal ? { metalness: 0.8, roughness: 0.25 } : opts.leather ? { roughness: 0.55 } : { roughness: 0.7 });
     hand.userData.setGlove?.(m);
-    if (opts.extra) hand.add(opts.extra());
+    if (opts.extra) (hand.userData.backAnchor || hand).add(opts.extra());
   };
 }
 
@@ -184,62 +155,8 @@ const BUILD = {
   veteran_cape: () => cape(0x5a1010, 0xffc040),
   staff_cape: () => cape(0x0a0a0a, 0x30ff70),
 
-  // ---------- BODY ----------
-  flannel_outfit: () => torsoShell(0x8a2020),
-  explorer_outfit: () => {
-    const g = torsoShell(0x8a7a50);
-    for (const x of [-0.1, 0.1]) g.add(box(0.08, 0.08, 0.03, M(0x6a5a3a), x, 1.05, -0.24));
-    return g;
-  },
-  monster_costume: () => {
-    const g = torsoShell(0x3a7a30);
-    for (let i = 0; i < 5; i++) g.add(cone(0.03, 0.08, M(0x2a5a20), 0, 1.4 - i * 0.12, 0.24, Math.PI / 2, 0, 0));
-    return g;
-  },
-  halloween_costume: () => {
-    const g = torsoShell(0x111111);
-    for (let i = 0; i < 4; i++) g.add(box(0.28, 0.025, 0.02, G(0xe8f0e0, 1.2), 0, 1.3 - i * 0.08, -0.24));
-    g.add(box(0.03, 0.35, 0.02, G(0xe8f0e0, 1.2), 0, 1.18, -0.245));
-    for (const x of [-0.1, 0.1]) g.add(box(0.025, 0.55, 0.02, G(0xe8f0e0, 1.2), x, 0.45, -0.09));
-    return g;
-  },
-  survivor_outfit: () => {
-    const g = torsoShell(0x4a4a38);
-    g.add(box(0.06, 0.6, 0.02, M(0x2a1a10), 0.08, 1.15, -0.24, 0, 0, 0.5));
-    g.add(tor(0.235, 0.025, M(0x2a1a10), 0, 0.95, 0, Math.PI / 2));
-    g.add(box(0.1, 0.08, 0.06, M(0x3a2a1a), 0.17, 0.92, -0.18));
-    return g;
-  },
-  neon_outfit: () => {
-    const g = torsoShell(0x141428);
-    const cols = [0xff30a0, 0x30ffe0, 0xfff030];
-    for (let i = 0; i < 3; i++) g.add(tor(0.238, 0.012, G(cols[i], 2.4), 0, 1.0 + i * 0.16, 0, Math.PI / 2));
-    return g;
-  },
-  staff_suit: () => {
-    const g = torsoShell(0x0a0a0a, { glowColor: 0x30ff70, r: 0.24 });
-    for (const s of [-1, 1]) {
-      g.add(box(0.14, 0.08, 0.2, M(0x1a1a1a, { metalness: 0.7, roughness: 0.3 }), s * 0.24, 1.42, 0));
-      g.add(box(0.13, 0.08, 0.2, M(0x101010), s * 0.1, 0.06, -0.03));
-      g.add(box(0.135, 0.02, 0.21, G(0x30ff70, 2), s * 0.1, 0.11, -0.03));
-    }
-    const c = cape(0x050505, 0x30ff70);
-    c.position.set(0, 1.4, 0.2);
-    g.add(c);
-    g.userData.staffLabel = true;
-    return g;
-  },
-  moderator_outfit: () => {
-    const g = torsoShell(0x14284a, { glowColor: 0x4a8dff });
-    g.add(box(0.12, 0.12, 0.02, G(0x4a8dff, 2), 0.12, 1.3, -0.245));
-    g.userData.staffLabel = true;
-    return g;
-  },
-  lab_coat: () => {
-    const g = torsoShell(0xe8e8e0, { r: 0.245 });
-    g.add(mesh(new THREE.CylinderGeometry(0.25, 0.3, 0.5, 12, 1, true), M(0xe8e8e0, { side: THREE.DoubleSide }), 0, 0.7, 0));
-    return g;
-  },
+  // ---------- BODY (wardrobe.js) ----------
+  ...OUTFITS,
 
   // ---------- HANDS ----------
   glowing_gloves: () => gloves(0x40e0ff, { glow: true }),
@@ -299,13 +216,40 @@ const BUILD = {
   },
 };
 
+Object.assign(BUILD, ACCESSORIES);
+for (const [id, [color, opts]] of Object.entries(NEW_GLOVES)) BUILD[id] = () => gloves(color, opts || {});
+
 export function buildItemModel(itemId) {
+  if (ITEM_MAP[itemId]?.slot === 'trail') return trailPreview(itemId);
   const fn = BUILD[itemId];
   if (!fn) return null;
   const obj = fn();
   if (typeof obj === 'function') return { gloves: obj };
   obj.userData.itemId = itemId;
   return obj;
+}
+
+// A full mannequin wearing an outfit (used for shelf displays and the 3D preview).
+export function dressedFigure(model) {
+  const body = makeBody();
+  body.setClothes(model.userData.clothes);
+  if (model.userData.legs) for (const L of body.legs) model.userData.legs(L.extras, L.side);
+  if (model.userData.bodyShell) {
+    const inLeg = (m) => body.legs.some((L) => { let o = m; while (o) { if (o === L.pivot) return true; o = o.parent; } return false; });
+    for (const m of [...body.parts.top, ...body.parts.sleeve, ...body.parts.pants]) if (!inLeg(m)) m.visible = false;
+  }
+  const g = new THREE.Group();
+  g.add(body.group, model);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), M(0xd8d0c4, { roughness: 0.5 }));
+  head.scale.set(0.92, 1.1, 1);
+  head.position.y = 1.62;
+  g.add(head);
+  if (model.userData.helmet) {
+    const h = model.userData.helmet.clone();
+    h.position.y = 1.6;
+    g.add(h);
+  }
+  return g;
 }
 
 // A display version (for shop shelves, pedestals, mannequins): normalized size, centered.
@@ -319,7 +263,14 @@ export function buildDisplayModel(itemId, size = 0.4) {
     tmp.userData.setGlove = (m) => obj.children[0].material = m;
     BUILD[itemId]()(tmp);
   }
-  if (obj.userData.helmet) obj.add(obj.userData.helmet.clone());
+  if (obj.userData.clothes) obj = dressedFigure(obj);
+  else if (obj.userData.helmet) obj.add(obj.userData.helmet.clone());
+  if (item?.slot === 'face') {
+    // show masks on a plain mannequin head so they read at a glance
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), M(0xd8d0c4, { roughness: 0.5 }));
+    head.scale.set(0.92, 1.1, 1);
+    obj.add(head);
+  }
   const bb = new THREE.Box3().setFromObject(obj);
   const sz = bb.getSize(new THREE.Vector3());
   const s = size / Math.max(sz.x, sz.y, sz.z, 0.01);

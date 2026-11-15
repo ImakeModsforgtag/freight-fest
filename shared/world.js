@@ -1,6 +1,7 @@
 // FREIGHT FEST world layout. Shared by the server (collision, line of sight, zones,
 // interaction range checks, monster navigation) and the client (3D construction).
 // Units are meters. y is up. Camera yaw 0 faces -Z (north). yaw +PI/2 faces -X.
+import { ITEM_MAP } from './catalog.js';
 
 export const LEVELS = {
   surface: { floor: 0, ceil: 4.0 },
@@ -23,7 +24,7 @@ export const WALLS = [
   // ---------- HOUSE (surface) ----------
   W('surface', [-20, -12], [-8, -12], ['siding', 'wp_red'], [win(-14, 1.6)]),
   W('surface', [-8, -12], [8, -12], ['siding', 'wp_green'], [door(0, 1.4, 'front'), win(5.5, 1.6)]),
-  W('surface', [8, -12], [20, -12], ['siding', 'wp_cream'], [win(14, 1.6)]),
+  W('surface', [8, -12], [20, -12], ['siding', 'shop_brick'], [win(14, 1.6)]),
   W('surface', [-20, 12], [-13, 12], ['metal', 'siding']),
   W('surface', [-13, 12], [-8, 12], ['metal', 'siding']),
   W('surface', [-8, 12], [8, 12], ['wp_green', 'siding'], [win(-5, 1.4), door(0, 1.4, 'backyard'), win(5, 1.4)]),
@@ -31,12 +32,12 @@ export const WALLS = [
   W('surface', [-20, -12], [-20, -2], ['siding', 'wp_red'], [win(-7, 1.6)]),
   W('surface', [-20, -2], [-20, 3], ['siding', 'wp_red']),
   W('surface', [-20, 3], [-20, 12], ['siding', 'metal']),
-  W('surface', [20, -12], [20, 0], ['wp_cream', 'siding'], [win(-6, 1.6)]),
+  W('surface', [20, -12], [20, 0], ['shop_brick', 'siding'], [win(-6, 1.6)]),
   W('surface', [20, 0], [20, 12], ['wp_kids', 'siding'], [win(6, 1.6)]),
   // interior
   W('surface', [-8, -12], [-8, -2], ['wp_red', 'wp_green'], [arch(-7, 1.8)]),
   W('surface', [-8, -2], [-8, 12], ['metal', 'wp_green'], [door(7, 1.6, 'staff')]),
-  W('surface', [8, -12], [8, 0], ['wp_green', 'wp_cream'], [arch(-6, 2.2)]),
+  W('surface', [8, -12], [8, 0], ['wp_green', 'shop_brick'], [arch(-6, 2.2)]),
   W('surface', [8, 0], [8, 12], ['wp_green', 'wp_kids'], [door(7, 1.4, 'playroom')]),
   W('surface', [-8, 2], [8, 2], ['wp_green', 'wp_green'], [arch(0, 3.0)]),
   W('surface', [-20, -2], [-13, -2], ['wp_red', 'wp_red'], [door(-16.5, 1.4, 'bookshelf')]),
@@ -44,7 +45,7 @@ export const WALLS = [
   W('surface', [-13, -2], [-13, 3], ['wp_red', 'metal']),
   W('surface', [-13, 3], [-13, 12], ['metal', 'metal'], [door(8, 2.4, 'vault')]),
   W('surface', [-20, 3], [-13, 3], ['wp_red', 'metal']),
-  W('surface', [8, 0], [20, 0], ['wp_cream', 'wp_kids']),
+  W('surface', [8, 0], [20, 0], ['shop_brick', 'wp_kids']),
   // shed
   W('surface', [16, 52], [24, 52], ['planks', 'planks'], [], 3.0),
   W('surface', [16, 60], [24, 60], ['planks', 'planks'], [], 3.0),
@@ -176,6 +177,42 @@ export function segmentHitsBox(ax, az, bx, bz, b, pad = 0) {
   return t0 <= t1;
 }
 
+// Like segmentHitsBox, but returns the fraction (0..1) along the segment where it first enters the
+// box, or null when it misses or starts inside the box.
+export function segmentEntry(ax, az, bx, bz, b, pad = 0) {
+  const minX = b.minX - pad, maxX = b.maxX + pad, minZ = b.minZ - pad, maxZ = b.maxZ + pad;
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dz = bz - az;
+  const clip = (p, q) => {
+    if (Math.abs(p) < 1e-9) return q >= 0;
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+    else { if (r < t0) return false; if (r < t1) t1 = r; }
+    return true;
+  };
+  if (!clip(-dx, ax - minX) || !clip(dx, maxX - ax) || !clip(-dz, az - minZ) || !clip(dz, maxZ - az)) return null;
+  if (t0 > t1 || t0 <= 0) return null;
+  return t0;
+}
+
+// How far (0..1) a reach from a to b can go before touching a wall, window or closed door.
+// Used to stop VR hands (and anything held in them) from passing through walls.
+export function reachFraction(lv, ax, az, bx, bz, doorsOpen, pad = 0) {
+  let t = 1;
+  for (const b of SOLID[lv] || []) {
+    const e = segmentEntry(ax, az, bx, bz, b, pad);
+    if (e !== null && e < t) t = e;
+  }
+  for (const d of DOORS) {
+    if (d.lv !== lv) continue;
+    const open = d.type === 'portal' ? false : doorsOpen && doorsOpen[d.id];
+    if (open) continue;
+    const e = segmentEntry(ax, az, bx, bz, doorBox(d), pad);
+    if (e !== null && e < t) t = e;
+  }
+  return t;
+}
+
 // Returns true if a straight line between two points on a level crosses any wall or closed door.
 export function blocked(lv, ax, az, bx, bz, doorsOpen, { opaque = false, pad = 0 } = {}) {
   const list = (opaque ? OPAQUE : SOLID)[lv] || [];
@@ -254,7 +291,7 @@ export const COLLECTIBLES = [
 // ---------- Daily trinkets (8 chosen per day from these spots) ----------
 export const TRINKET_SPOTS = [
   ['surface', -6.9, -11.2], ['surface', 1.1, 1.5], ['surface', 6.5, 2.7], ['surface', -6.9, 11.2],
-  ['surface', -19.3, -4.6], ['surface', -9.1, -2.8], ['surface', 10.0, -11.3], ['surface', 19.2, 11.3],
+  ['surface', -19.3, -4.6], ['surface', -9.1, -2.8], ['surface', 11.0, -10.3], ['surface', 19.2, 11.3],
   ['surface', 9.0, 3.6], ['surface', -30, 20], ['surface', 25, 40], ['surface', 5, 62],
   ['surface', -20, 72], ['surface', 30, 76], ['basement', -15.2, -9.2], ['basement', 7.3, -8.8],
   ['basement', 15.2, 10.9], ['basement', -2.2, 11.3], ['basement', -7.0, -0.2], ['basement', 11, -9.3],
@@ -272,6 +309,61 @@ export const GRABBABLES = [
   { id: 'skull', type: 'skull', lv: 'bunker', x: 9, y: 0.95, z: 0 },
 ];
 
+// ---------- The shop: "Provisions (for the night shift)" ----------
+// Every display can be walked up to and inspected; it opens the shop on that item.
+const HP = Math.PI / 2;
+const SD = (type, x, z, rot, items, extra = {}) => ({ type, x, z, rot, items: [].concat(items), ...extra });
+export const SHOP_DISPLAYS = [
+  // glass cases along the north wall
+  SD('glass_case', 11.7, -11.3, 0, 'vhs_head'), SD('glass_case', 12.8, -11.3, 0, 'plague_mask'), SD('glass_case', 13.9, -11.3, 0, 'flickering_halo'),
+  SD('glass_case', 15.0, -11.3, 0, 'haunted_lantern'), SD('glass_case', 16.1, -11.3, 0, 'broken_doll'), SD('glass_case', 17.2, -11.3, 0, 'goat_mask'),
+  // free standing cases
+  SD('glass_case', 11.8, -8.9, 0, 'astronaut_helmet'), SD('glass_case', 13.1, -8.9, 0, 'pumpkin_head'), SD('glass_case', 14.4, -8.9, 0, 'glowing_crown'),
+  // outfit mannequins along the south wall (complete looks)
+  SD('outfit_mannequin', 9.0, -0.7, Math.PI, ['freight_uniform', 'miner_helmet']), SD('outfit_mannequin', 10.1, -0.7, Math.PI, ['conductor_uniform', 'conductor_cap']),
+  SD('outfit_mannequin', 11.2, -0.7, Math.PI, ['night_janitor', 'beanie']), SD('outfit_mannequin', 12.3, -0.7, Math.PI, ['yellow_raincoat']),
+  SD('outfit_mannequin', 13.4, -0.7, Math.PI, ['cowboy_outfit', 'cowboy_hat']), SD('outfit_mannequin', 14.5, -0.7, Math.PI, ['firefighter']),
+  SD('outfit_mannequin', 15.6, -0.7, Math.PI, ['tuxedo', 'top_hat', 'cool_shades']), SD('outfit_mannequin', 16.7, -0.7, Math.PI, ['creepy_clown', 'clown_nose', 'party_hat']),
+  SD('outfit_mannequin', 17.8, -0.7, Math.PI, ['pajamas', 'teddy_backpack']), SD('outfit_mannequin', 18.9, -0.7, Math.PI, ['letterman_jacket', 'fake_mustache']),
+  // double sided row in the middle of the room
+  SD('outfit_mannequin', 13.8, -3.55, Math.PI, ['hazmat_suit', 'gas_mask']), SD('outfit_mannequin', 14.8, -3.55, Math.PI, ['frozen_explorer', 'beanie']),
+  SD('outfit_mannequin', 15.8, -3.55, Math.PI, ['scarecrow']), SD('outfit_mannequin', 16.8, -3.55, Math.PI, ['mascot_costume']),
+  SD('outfit_mannequin', 17.8, -3.55, Math.PI, ['ninja_suit', 'bandit_mask']),
+  SD('outfit_mannequin', 13.8, -2.85, 0, ['monster_costume', 'devil_horns', 'dragon_wings']), SD('outfit_mannequin', 14.8, -2.85, 0, ['halloween_costume', 'ghost_hood']),
+  SD('outfit_mannequin', 15.8, -2.85, 0, ['survivor_outfit', 'eye_patch']), SD('outfit_mannequin', 16.8, -2.85, 0, ['neon_outfit', 'cat_ears', 'angel_wings']),
+  SD('outfit_mannequin', 17.8, -2.85, 0, ['explorer_outfit', 'oversized_glasses']),
+  // by the east wall
+  SD('outfit_mannequin', 19.35, -2.9, -HP, ['flannel_outfit', 'antlers']), SD('outfit_mannequin', 19.35, -1.9, -HP, ['sweater_vest', 'chef_hat']),
+  // featured stage
+  SD('display_stage', 11.6, -5.4, 0, ['ghost_hunter', 'plague_doctor', 'astronaut_suit'], { looks: [['ghost_hunter', 'glowstick_pack', 'miner_helmet'], ['plague_doctor', 'plague_mask', 'shadow_cloak'], ['astronaut_suit', 'astronaut_helmet', 'jetpack']] }),
+  // shelves and racks
+  SD('shop_shelf', 19.6, -10.1, -HP, ['miner_helmet', 'conductor_cap', 'cowboy_hat', 'wizard_hat', 'top_hat', 'viking_helmet', 'party_hat', 'traffic_cone']),
+  SD('pet_shelf', 8.35, -3.7, HP, ['ghost_buddy', 'crow_companion', 'bat_companion', 'pumpkin_spirit', 'glow_wisp', 'rubber_duck', 'mini_ufo', 'haunted_lantern']),
+  SD('tool_rack', 8.15, -1.7, HP, ['flashlight', 'lantern', 'camera', 'ghost_detector', 'monster_radar', 'noise_maker', 'toy_hammer', 'glow_stick']),
+];
+// interaction points for each display (shelves get one point per item)
+function shopPoints() {
+  const out = [];
+  SHOP_DISPLAYS.forEach((d, i) => {
+    if (d.type === 'shop_shelf' || d.type === 'pet_shelf' || d.type === 'tool_rack') {
+      const n = d.items.length;
+      d.items.forEach((item, k) => {
+        const col = k % 4, row = Math.floor(k / 4);
+        const lx = -0.7 + col * 0.47, ly = d.type === 'tool_rack' ? 1.7 - row * 0.5 : 1.1 + row * 0.6;
+        const fx = Math.sin(d.rot), fz = Math.cos(d.rot), rx = Math.cos(d.rot), rz = -Math.sin(d.rot);
+        out.push({ id: `shopitem:${i}:${k}`, x: d.x + rx * lx + fx * 0.3, y: ly, z: d.z + rz * lx + fz * 0.3, item, r: 1.3 + n * 0 });
+      });
+    } else if (d.type === 'display_stage') {
+      d.looks.forEach((look, k) => {
+        const a = (k / 3) * Math.PI * 2 + Math.PI;
+        out.push({ id: `shopitem:${i}:${k}`, x: d.x + Math.sin(a) * 0.65, y: 1.2, z: d.z + Math.cos(a) * 0.65, item: look[0], r: 1.9 });
+      });
+    } else out.push({ id: `shopitem:${i}`, x: d.x, y: d.type === 'glass_case' ? 1.2 : 1.3, z: d.z, item: d.items[0], r: 1.7 });
+  });
+  return out;
+}
+export const SHOP_POINTS = shopPoints();
+
 // ---------- Interactables ----------
 const it = (id, kind, lv, x, y, z, r, label, extra = {}) => ({ id, kind, lv, x, y, z, r, label, ...extra });
 export const INTERACTABLES = [
@@ -286,7 +378,10 @@ export const INTERACTABLES = [
   it('computer', 'computer', 'surface', 7.25, 1.15, -0.5, 2.4, 'Old Computer'),
   it('leaderboard', 'leaderboard', 'surface', -5, 1.8, -11.75, 4.5, 'Leaderboard'),
   it('bulletin', 'note', 'surface', 2.6, 1.6, -11.8, 2.4, 'Bulletin Board', { note: 'bulletin' }),
-  it('shop_counter', 'shop', 'surface', 14, 1.15, -8.4, 2.6, 'Shop Counter'),
+  it('shop_counter', 'shop', 'surface', 17.6, 1.15, -6.0, 2.6, 'Shop Counter'),
+  it('fitting_room_a', 'wardrobe', 'surface', 8.8, 1.3, -11.1, 1.8, 'Fitting Room Mirror'),
+  it('fitting_room_b', 'wardrobe', 'surface', 10.15, 1.3, -11.1, 1.8, 'Fitting Room Mirror'),
+  ...SHOP_POINTS.map((sp) => it(sp.id, 'shop', 'surface', sp.x, sp.y, sp.z, sp.r, (ITEM_MAP[sp.item]?.name || 'Display') + ' (' + (ITEM_MAP[sp.item]?.price || 0) + ' gold)', { item: sp.item })),
   it('staff_terminal', 'staffpanel', 'surface', -10.5, 1.2, -1.2, 2.2, 'Staff Panel'),
   it('staff_costume', 'staffcostume', 'surface', -9.0, 1.2, 11.0, 2.0, 'Staff Costume Display'),
   it('clock', 'clock', 'surface', 7.5, 1.6, -9.5, 2.2, 'Grandfather Clock'),
@@ -373,11 +468,13 @@ export const PROPS = [
   P('armor_stand', 'surface', -19.3, 4.6, -H, { item: 'shadow_armor' }), P('armor_stand', 'surface', -19.3, 6.3, -H, { item: 'phantom_armor' }),
   P('armor_stand', 'surface', -19.3, 8.0, -H, { item: 'overlord_armor' }), P('armor_stand', 'surface', -19.3, 9.7, -H, { item: 'void_armor' }),
   P('armor_stand', 'surface', -19.3, 11.3, -H, { item: 'guardian_armor' }), P('gold_pile', 'surface', -15, 11, 0),
-  // shop
-  P('counter', 'surface', 14, -9, 0), P('shop_shelf', 'surface', 19.6, -9.5, -H), P('shop_shelf', 'surface', 19.6, -2.6, -H),
-  P('mannequin', 'surface', 10.6, -2.6, Math.PI, { item: 'pumpkin_head' }), P('mannequin', 'surface', 13.2, -2.6, Math.PI, { item: 'dragon_wings' }),
-  P('mannequin', 'surface', 15.8, -2.6, Math.PI, { item: 'neon_outfit' }), P('shop_sign', 'surface', 7.86, -6, H),
-  P('pedestal', 'surface', 10.2, -6.5, 0, { item: 'glowing_crown' }), P('pedestal', 'surface', 12.6, -6.0, 0, { item: 'gold_blaster' }),
+  // shop ("Provisions")
+  P('counter', 'surface', 18.0, -6.0, -H), P('shopkeeper', 'surface', 19.15, -6.0, -H), P('shop_sign', 'surface', 7.86, -6, H),
+  P('neon_sign', 'surface', 19.87, -6.0, -H, { text: 'PROVISIONS', sub: 'for the night shift', y: 3.15 }),
+  P('neon_sign', 'surface', 8.13, -6.0, H, { text: 'EXIT', sub: 'back to the house', y: 3.25, small: true }),
+  P('fitting_room', 'surface', 8.8, -11.3, 0), P('fitting_room', 'surface', 10.15, -11.3, 0),
+  P('ceiling_beams', 'surface', 14, -6, 0), P('shop_rug', 'surface', 14.6, -6.4, 0),
+  ...SHOP_DISPLAYS.map((d) => P(d.type, 'surface', d.x, d.z, d.rot, { items: d.items, item: d.items[0], looks: d.looks })),
   // playroom
   P('toy_chest', 'surface', 19.3, 2, -H), P('rocking_horse', 'surface', 12, 9.2, 0.5), P('small_bed', 'surface', 18.6, 10.4, H),
   P('dollhouse', 'surface', 10.2, 1.1, 0), P('kids_table', 'surface', 14.5, 4.5, 0), P('toy_blocks', 'surface', 11.5, 5.5, 0),
@@ -430,6 +527,10 @@ export const PROP_COLLIDERS = {
   covered_sofa: [2.2, 0.9], wardrobe: [1.2, 0.6], washer: [0.7, 0.7], drawing_box: [0.8, 0.6], boiler: [3.0, 2.4],
   lab_table: [2.6, 1.0], tank: [1.5, 1.5], filing_cabinet: [0.6, 0.6], console: [6.0, 0.9], operating_table: [2.2, 1.0],
   broken_computer: [0.8, 0.6], chest: [1.2, 0.8], gold_pile: [1.2, 1.0],
+  glass_case: [0.72, 0.72], outfit_mannequin: [0.6, 0.6], display_stage: [2.1, 2.1], pet_shelf: [2.0, 0.45], tool_rack: [1.9, 0.3],
+  shopkeeper: [0.6, 0.6],
+  // several boxes: [width, depth, offsetX, offsetZ] in prop space
+  fitting_room: [[0.06, 1.4, -0.65, 0], [0.06, 1.4, 0.65, 0]],
 };
 
 export function propColliders() {
@@ -437,6 +538,16 @@ export function propColliders() {
   for (const p of PROPS) {
     const c = PROP_COLLIDERS[p.type];
     if (!c) continue;
+    if (Array.isArray(c[0])) {
+      // multi-box collider, rotated by the prop's (axis aligned) rotation
+      const cs = Math.round(Math.cos(p.rot)), sn = Math.round(Math.sin(p.rot));
+      for (const [bw, bd, ox, oz] of c) {
+        const wx = p.x + ox * cs + oz * sn, wz = p.z - ox * sn + oz * cs;
+        const [w2, d2] = Math.abs(sn) ? [bd, bw] : [bw, bd];
+        out[p.lv].push({ minX: wx - w2 / 2, maxX: wx + w2 / 2, minZ: wz - d2 / 2, maxZ: wz + d2 / 2, prop: p.type });
+      }
+      continue;
+    }
     let [w, d] = c;
     if (p.small) { w *= 0.75; d *= 0.75; }
     const r = Math.abs(Math.round(p.rot / H)) % 2 === 1;
@@ -457,7 +568,8 @@ export const LIGHTS = [
   L('surface', -14, 3.5, -7, 0xffb070, 6, 9, 0.4), L('surface', -16.5, 1.3, 2.4, 0xff8a3a, 3.5, 5, 0.6),
   L('surface', -10.5, 3.5, 1.5, 0xb8ffd8, 7, 8, 0.05), L('surface', -10.5, 3.5, 9, 0xb8ffd8, 7, 8, 0.05),
   L('surface', -7.4, 2.9, 7, 0x40ff80, 2.5, 4, 0.0), L('surface', -16.5, 3.5, 7.5, 0xfff0d0, 8, 9, 0.0),
-  L('surface', 14, 3.5, -6, 0xffd090, 7, 10, 0.3), L('surface', 14, 3.4, 6, 0xffa0c0, 5, 9, 0.7),
+  L('surface', 12.2, 3.55, -8.6, 0xa77cff, 6.5, 9, 0.12), L('surface', 15.8, 3.55, -2.6, 0x58d8c8, 5.5, 8, 0.08),
+  L('surface', 17.6, 2.7, -6.0, 0xffd6a0, 3.2, 5, 0.04), L('surface', 14, 3.4, 6, 0xffa0c0, 5, 9, 0.7),
   L('surface', 0, 3.1, 12.7, 0xffb060, 6, 10, 0.75), L('surface', 20, 2.6, 56, 0xffb060, 4, 7, 0.6),
   L('surface', 16.0, 2.6, 55, 0xffa050, 3, 6, 0.5),
   L('basement', -1, -2.65, 0, 0xffd090, 6, 9, 0.7), L('basement', -1, -2.65, 8, 0xffd090, 5, 8, 0.5),
@@ -488,7 +600,7 @@ export const GARY_REVENGE_SPOTS = [
   { id: 'hatch', lv: 'surface', x: -2.8, y: 0, z: 8.3 },
   { id: 'bookshelf_room', lv: 'surface', x: -16.2, y: 0.78, z: 2.6 },
   { id: 'backyard', lv: 'surface', x: 1.6, y: 0, z: 16.5 },
-  { id: 'shop_counter', lv: 'surface', x: 12.7, y: 1.06, z: -9 },
+  { id: 'shop_counter', lv: 'surface', x: 17.9, y: 1.06, z: -7.3 },
   { id: 'playroom_bed', lv: 'surface', x: 18.6, y: 0.52, z: 10.4 },
   { id: 'leaderboard', lv: 'surface', x: -5, y: 0, z: -11.2 },
 ];

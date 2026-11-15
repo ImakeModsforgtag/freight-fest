@@ -22,22 +22,26 @@ export class Batch {
     this.buckets = new Map();
   }
 
+  // matName: a library material name, or a THREE.Material object (e.g. baked mannequins)
   add(geo, matName, matrix, { shadow = false } = {}) {
     const g = geo.index ? geo : geo; // geometries are kept indexed or non-indexed per bucket
     g.applyMatrix4(matrix);
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
-    const key = matName + (g.index ? '|i' : '|n') + (shadow ? '|s' : '');
-    if (!this.buckets.has(key)) this.buckets.set(key, { matName, shadow, list: [] });
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const material = typeof matName === 'string' ? null : matName;
+    const key = (material ? 'obj:' + material.uuid : matName) + (g.index ? '|i' : '|n') + (shadow ? '|s' : '');
+    if (!this.buckets.has(key)) this.buckets.set(key, { matName, material, shadow, list: [] });
     this.buckets.get(key).list.push(g);
   }
 
   build(parent, { receiveShadow = true } = {}) {
-    for (const { matName, shadow, list } of this.buckets.values()) {
+    for (const { matName, material, shadow, list } of this.buckets.values()) {
       for (let i = 0; i < list.length; i += 2000) {
         const merged = mergeGeometries(list.slice(i, i + 2000), false);
         if (!merged) continue;
         merged.computeBoundingSphere();
-        const mesh = new THREE.Mesh(merged, mat(matName));
+        const mesh = new THREE.Mesh(merged, material || mat(matName));
         mesh.receiveShadow = receiveShadow;
         mesh.castShadow = shadow;
         mesh.matrixAutoUpdate = false;

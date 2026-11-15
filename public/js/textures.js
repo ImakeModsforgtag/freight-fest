@@ -83,12 +83,12 @@ function toTexture(c, { repeat = true, color = true } = {}) {
 
 // ---------------- generators ----------------
 const GEN = {
-  wood_floor(seed = 1) {
+  wood_floor(seed = 1, col = [86, 58, 36]) {
     const w = SIZE, h = SIZE, c = makeCanvas(w, h), ctx = c.getContext('2d'), r = rng(seed);
     const planks = 6, ph = h / planks;
     for (let i = 0; i < planks; i++) {
       const tone = 0.75 + r() * 0.4;
-      const base = [86 * tone, 58 * tone, 36 * tone];
+      const base = [col[0] * tone, col[1] * tone, col[2] * tone];
       let x = -r() * w * 0.5;
       while (x < w) {
         const len = w * (0.45 + r() * 0.6);
@@ -246,15 +246,15 @@ const GEN = {
     return c;
   },
 
-  brick(seed = 6) {
+  brick(seed = 6, mortar = [70, 62, 55], tone = [118, 52, 38]) {
     const w = SIZE, h = SIZE, c = makeCanvas(w, h), ctx = c.getContext('2d'), r = rng(seed);
-    ctx.fillStyle = 'rgb(70,62,55)';
+    ctx.fillStyle = rgb(mortar);
     ctx.fillRect(0, 0, w, h);
     const rows = 12, bw = w / 4, bh = h / rows;
     for (let j = 0; j < rows; j++) {
       for (let i = -1; i < 5; i++) {
         const x = i * bw + (j % 2) * bw * 0.5, t = 0.7 + r() * 0.45;
-        ctx.fillStyle = rgb([118 * t, 52 * t, 38 * t]);
+        ctx.fillStyle = rgb([tone[0] * t, tone[1] * t, tone[2] * t]);
         ctx.fillRect(x + 3, j * bh + 3, bw - 6, bh - 6);
       }
     }
@@ -482,6 +482,16 @@ export function texture(key, gen, ...args) {
 // Material library. `world` UV mapping in builder.js assumes these meters-per-texture sizes.
 const DEFS = {
   wood_floor: { tex: ['wood_floor', 'wood_floor', 1], size: 2.4, rough: 0.8 },
+  shop_floor: { tex: ['shop_floor', 'wood_floor', 41, [52, 36, 30]], size: 2.0, rough: 0.55 },
+  shop_brick: { tex: ['shop_brick', 'brick', 42, [36, 30, 36], [86, 58, 74]], size: 1.4, wall: true, rough: 0.9 },
+  shop_ceiling: { tex: ['shop_ceiling', 'plaster', 43], color: 0x4a4256, size: 3, rough: 0.95 },
+  velvet: { tex: ['velvet', 'fabric', 44, [62, 26, 84]], size: 1, rough: 1 },
+  curtain: { tex: ['curtain', 'fabric', 45, [70, 22, 70]], size: 1.2, rough: 1 },
+  shop_glow: { color: 0xc8a0ff, emissive: 0xa070ff, emissiveIntensity: 2.4 },
+  teal_glow: { color: 0x80fff0, emissive: 0x40e0d0, emissiveIntensity: 2.2 },
+  fluoro: { color: 0xeaf4ff, emissive: 0xdcecff, emissiveIntensity: 2.6 },
+  mirror: { color: 0xb8c4cc, rough: 0.04, metal: 1.0 },
+  pegboard: { tex: ['pegboard', 'planks', 46, [120, 100, 72]], size: 1.0, rough: 0.9 },
   wp_green: { tex: ['wp_green', 'wallpaper', 21, [62, 78, 62], [92, 112, 84], [50, 60, 48]], size: 2.0, wall: true, rough: 0.92 },
   wp_red: { tex: ['wp_red', 'wallpaper', 22, [88, 40, 36], [128, 74, 52], null], size: 2.0, wall: true, rough: 0.92 },
   wp_cream: { tex: ['wp_cream', 'wallpaper', 23, [130, 118, 92], [150, 120, 80], [110, 98, 76]], size: 2.0, wall: true, rough: 0.92 },

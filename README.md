@@ -18,7 +18,7 @@ A browser based VR multiplayer horror game. Desktop browsers and Meta Quest 3 (W
 | Library | A red book hidden on the bookshelf opens the **secret bookshelf room** (strange computer, locked cabinet, notes, collectible) |
 | Staff Room | Heavy metal door with keypad, glowing STAFF sign, staff panel terminal, display cases, staff costume |
 | Staff Vault | ADMIN and OWNER only. Five armor sets with abilities: Shadow (invisibility), Phantom (ghost form), Overlord (victory celebration), Void (blink teleport), Guardian (shield, monsters cannot catch you) |
-| Shop | Every cosmetic and tool, buy with gold, preview in 3D, equip |
+| Shop ("Provisions, for the night shift") | Violet brick shop with neon signs, buzzing fluorescent tubes and a shopkeeper whose head only turns when you are not looking. 108 items for sale: 25 outfits on mannequins (complete looks), glass cases, a hat shelf, pets in jars, a tool rack and a featured stage. Walk up to any display and inspect it to open the shop on that item. Two fitting rooms where a double of you shows off whatever you have equipped |
 | Playroom | Toys, toy chest note, music box collectible |
 | Basement | Storage shelves (Gary's home), drawing storage (boxes of children's drawings, some secret), boiler room with a rusty panel keypad |
 | Underground bunker | Behind the boiler room panel. Labs, storage, research rooms, control room with live security monitors, property map, specimen vault |
@@ -26,8 +26,12 @@ A browser based VR multiplayer horror game. Desktop browsers and Meta Quest 3 (W
 
 **Monsters (all decided on the server, identical for everyone in a room):**
 - **Gary** the stuffed koala moves only when nobody in the room is looking at him (server checks every player's view cone and line of sight). Freezes, animations stop, the moment anyone looks. Gets you if you never look back.
-- **Fredrick** the half-goat demon crawls out from under the trampoline at **7:30 PM** and goes back under at **8:00 AM** on the server clock (timezone set by `GAME_TIMEZONE`, default Pacific). Wanders, investigates noises, stares, chases, searches the shed, flinches from flashlights and camera flashes.
+- **Fredrick** the half-goat demon (sculpted goat skull, slit-pupil eyes that glow in the dark, ridged horns, ribcage, shaggy fur, digitigrade legs with cloven hooves, full walk / stalk / chase / crawl animation) crawls out from under the trampoline at **7:30 PM** and goes back under at **8:00 AM** on the server clock (timezone set by `GAME_TIMEZONE`, default Pacific). Wanders, investigates noises, stares, chases, searches the shed, flinches from flashlights and camera flashes.
 - **The Watcher** appears rarely: outside windows, behind trees, by the fence, at the end of dark hallways. Never chases. Vanishes when approached. Footsteps behind you stop when you turn around.
+
+**VR hands:** realistic skinned hands with fingernails and jacket sleeves. Fingers follow the grip and trigger, the thumb lifts off the buttons and the index finger points when you let go of the trigger (Quest touch sensors). Hands stop at walls, windows, closed doors, the floor and the ceiling, both on your screen and for everyone else (the server clamps them too). Hand mesh: generic-hand from @webxr-input-profiles/assets (MIT, see `public/models/hands/LICENSE.md`).
+
+**Cosmetic slots:** Outfit, Hat, Mask, Back, Gloves, Aura, Pet (floats beside you), Trail (left behind as you walk), plus Tool and vault Armor.
 
 **Random synced events:** Power Outage, Gary Disappearance, Fredrick's Visit, Boiler Failure, The Knocking, The Watcher, and the rare Gary's Revenge.
 
@@ -182,6 +186,11 @@ node test/run.js
 ```
 Restart the server, then run it again with `set PHASE=2` to verify everything persisted.
 
+Shop, fitting room and VR hand checks (run after phase 1):
+```
+node test/shop.js
+```
+
 ---
 
 ## Render free tier limits (good to know)
@@ -225,6 +234,13 @@ server/
   game/gary.js, fredrick.js, watcher.js, events.js   server-authoritative monsters + events
 shared/                  map layout, items, roles, achievements, lore (used by server and client)
 public/                  the game client (Three.js, WebXR, UI, audio, voice chat)
+  js/hands.js            realistic VR hands, finger posing
+  js/body.js             the human body used by avatars and mannequins
+  js/wardrobe.js         every outfit, staff uniform and vault armor
+  js/accessories.js      hats, masks, back items, gloves, auras, pets
+  js/trails.js           trail effects
+  js/fredrick.js         Fredrick's sculpted model and animation
+  models/hands/          hand meshes (MIT)
 scripts/                 build check, local runner, manual migrate
 test/                    unit and integration tests
 ```

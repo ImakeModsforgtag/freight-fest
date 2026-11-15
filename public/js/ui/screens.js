@@ -1,7 +1,7 @@
 // Every menu in the game. All actions go to the server through game.net.rpc(); nothing here
 // changes coins, roles, items or rooms locally.
 import { C, UI_W, UI_H } from './canvasui.js';
-import { ITEMS, ITEM_MAP, RARITY_COLORS } from '/shared/catalog.js';
+import { ITEMS, ITEM_MAP, RARITY_COLORS, SLOT_NAMES } from '/shared/catalog.js';
 import { ACHIEVEMENTS } from '/shared/achievements.js';
 import { NOTES, DRAWINGS } from '/shared/lore.js';
 import { ROLE_COLORS, can, rank, ASSIGNABLE_ROLES } from '/shared/roles.js';
@@ -77,7 +77,7 @@ export class MenuScreen {
     this.tab = tab;
     this.title = title;
     this.data = {};
-    this.shopCat = 'head';
+    this.shopCat = 'body';
     this.invCat = 'all';
     this.selected = null;
   }
@@ -237,15 +237,15 @@ export class MenuScreen {
   // ---------- INVENTORY ----------
   draw_inventory(ui, p) {
     if (!p) return;
-    const cats = [['all', 'All'], ['head', 'Head'], ['back', 'Back'], ['body', 'Body'], ['hands', 'Hands'], ['aura', 'Aura'], ['armor', 'Armor'], ['tool', 'Tools']];
-    cats.forEach(([id, l], i) => ui.button('ic:' + id, l, 40 + i * 104, 165, 98, 36, () => (this.invCat = id), { active: this.invCat === id, size: 15 }));
+    const cats = [['all', 'All'], ['body', 'Outfits'], ['head', 'Hats'], ['face', 'Masks'], ['back', 'Back'], ['hands', 'Gloves'], ['aura', 'Auras'], ['companion', 'Pets'], ['trail', 'Trails'], ['armor', 'Armor'], ['tool', 'Tools']];
+    cats.forEach(([id, l], i) => ui.button('ic:' + id, l, 40 + i * 109, 165, 104, 36, () => (this.invCat = id), { active: this.invCat === id, size: 14 }));
     const owned = p.inventory.map((id) => ITEM_MAP[id]).filter((it) => it && (this.invCat === 'all' || it.slot === this.invCat));
     ui.list('inv', owned, 40, 216, 760, 510, 66, (it, x, y, w) => {
       const eq = p.equipped[it.slot] === it.id;
       ui.rect(x, y + 3, w, 60, eq ? '#26301c' : C.panel2);
       ui.rect(x, y + 3, 6, 60, RARITY_COLORS[it.rarity] || C.dim, 2);
       ui.text(it.name, x + 20, y + 30, { size: 20, bold: true, maxW: 360 });
-      ui.text(`${it.slot.toUpperCase()}  ·  ${it.rarity}`, x + 20, y + 54, { size: 14, color: RARITY_COLORS[it.rarity] });
+      ui.text(`${(SLOT_NAMES[it.slot] || it.slot).toUpperCase()}  ·  ${it.rarity}`, x + 20, y + 54, { size: 14, color: RARITY_COLORS[it.rarity] });
       ui.button('ipv:' + it.id, 'Preview', x + w - 330, y + 12, 100, 40, () => { this.selected = it.id; this.game.previewItem(it.id); }, { size: 15 });
       if (eq) ui.button('iun:' + it.id, 'Unequip', x + w - 220, y + 12, 210, 40, () => act(this, this.game.net.rpc('inv:unequip', { slot: it.slot }), 'Unequipped.'), { size: 15 });
       else ui.button('ieq:' + it.id, 'EQUIP', x + w - 220, y + 12, 210, 40, () => act(this, this.game.net.rpc('inv:equip', { itemId: it.id }), `${it.name} equipped.`), { size: 15, color: C.accent });
@@ -259,7 +259,7 @@ export class MenuScreen {
     ui.rect(x, y, 420, 510, C.panel);
     if (!it) return;
     ui.text(it.name, x + 20, y + 44, { size: 26, bold: true, maxW: 380 });
-    ui.text(`${it.slot.toUpperCase()}  ·  ${it.rarity.toUpperCase()}${it.minRole ? '  ·  ' + it.minRole + '+' : ''}`, x + 20, y + 74, { size: 15, color: RARITY_COLORS[it.rarity] });
+    ui.text(`${(SLOT_NAMES[it.slot] || it.slot).toUpperCase()}  ·  ${it.rarity.toUpperCase()}${it.minRole ? '  ·  ' + it.minRole + '+' : ''}`, x + 20, y + 74, { size: 15, color: RARITY_COLORS[it.rarity] });
     ui.wrap(it.desc, x + 20, y + 112, 380, { size: 18, lineH: 26 });
     ui.text(it.price > 0 ? `${fmt(it.price)} gold` : it.minRole ? 'Free for staff' : it.shop ? 'Free' : 'Not sold', x + 20, y + 300, { size: 24, bold: true, color: '#ffd060' });
     ui.button('preview:' + it.id, 'PREVIEW IN 3D', x + 20, y + 440, 380, 50, () => this.game.previewItem(it.id), { size: 18 });
@@ -268,9 +268,15 @@ export class MenuScreen {
   // ---------- SHOP ----------
   draw_shop(ui, p) {
     if (!p) return;
-    const cats = [['head', 'Head'], ['back', 'Back'], ['body', 'Body'], ['hands', 'Hands'], ['tool', 'Tools'], ['staff', 'Staff Exclusive']];
-    cats.forEach(([id, l], i) => ui.button('sc:' + id, l, 40 + i * 128, 165, 122, 36, () => (this.shopCat = id), { active: this.shopCat === id, size: 15 }));
+    const cats = [['body', 'Outfits'], ['head', 'Hats'], ['face', 'Masks'], ['back', 'Back'], ['hands', 'Gloves'], ['aura', 'Auras'], ['companion', 'Pets'], ['trail', 'Trails'], ['tool', 'Tools'], ['staff', 'Staff']];
+    cats.forEach(([id, l], i) => ui.button('sc:' + id, l, 40 + i * 120, 165, 115, 36, () => { this.shopCat = id; ui.scroll.shop = 0; }, { active: this.shopCat === id, size: 15 }));
     const list = ITEMS.filter((it) => (this.shopCat === 'staff' ? it.minRole && it.source !== 'vault' : it.shop && !it.minRole && it.slot === this.shopCat));
+    if (this.focusItem) {
+      // opened from a display in the shop: jump to that item
+      const i = list.findIndex((it) => it.id === this.focusItem);
+      if (i >= 0) ui.scroll.shop = Math.max(0, i * 66 - 132);
+      this.focusItem = null;
+    }
     ui.list('shop', list, 40, 216, 760, 510, 66, (it, x, y, w) => {
       const owned = p.inventory.includes(it.id);
       const staffOk = !it.minRole || rank(p.role) >= rank(it.minRole);

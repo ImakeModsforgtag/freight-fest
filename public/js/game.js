@@ -15,8 +15,10 @@ import { CanvasUI, C } from './ui/canvasui.js';
 import { MenuScreen, StaffScreen, KeypadScreen, ClockScreen, MonitorScreen, noteScreen, drawingScreen } from './ui/screens.js';
 import { Controls } from './controls.js';
 import { Voice } from './voice.js';
-import { Avatar, buildGary, buildFredrick, buildWatcher } from './characters.js';
+import { Avatar, buildGary, buildWatcher } from './characters.js';
+import { buildFredrick, animateFredrick as animateFredrickModel } from './fredrick.js';
 import { buildItemModel, buildDisplayModel } from './cosmetics.js';
+import { loadHands } from './hands.js';
 
 const LV_NAMES = ['surface', 'basement', 'bunker'];
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -44,6 +46,7 @@ class InviteScreen {
 
 export class Game {
   constructor(net, hello) {
+    loadHands();
     this.net = net;
     this.profile = hello.profile;
     this.timezone = hello.timezone;
@@ -126,7 +129,10 @@ export class Game {
   // ------------------------------------------------------------------ levels
   getLevel(lv) {
     if (!this.levels[lv]) {
-      const L = new Level(lv, { windStrength: () => 1 + (this.activeEvents.has('power_outage') ? 0.5 : 0) });
+      const L = new Level(lv, {
+        windStrength: () => 1 + (this.activeEvents.has('power_outage') ? 0.5 : 0),
+        viewer: () => ({ pos: this.controls.getHead(new THREE.Vector3()), dir: this.controls.viewDir(new THREE.Vector3()) }),
+      });
       this.levels[lv] = L;
       this.engine.scene.add(L.group);
       this.setupLevelRefs(L);
@@ -288,41 +294,12 @@ export class Game {
   }
 
   animateFredrick(f, speed, dt, t, head) {
-    const F = this.fred;
-    const st = f.st;
-    const crawl = st === 'emerging' || st === 'hiding';
-    F.walk += dt * Math.min(speed, 4.5) * 2.2;
-    const sw = Math.sin(F.walk) * Math.min(1, speed / 1.5);
-    F.hips.position.y = lerp(F.hips.position.y, crawl ? 0.35 : 1.02 - Math.abs(sw) * 0.04, 0.2);
-    F.torso.rotation.x = lerp(F.torso.rotation.x, crawl ? 1.25 : st === 'chase' ? 0.6 : 0.25, 0.15);
-    F.legs.forEach((L, i) => {
-      const s = i ? -sw : sw;
-      L.thigh.rotation.x = crawl ? -1.4 : -0.45 + s * 0.6;
-      L.knee.rotation.x = crawl ? 1.8 : 0.95 + Math.max(0, -s) * 0.6;
-    });
-    const flinch = st === 'flinch';
-    F.arms.forEach((A, i) => {
-      const s = i ? sw : -sw;
-      if (flinch) { A.sh.rotation.x = -2.4; A.el.rotation.x = -1.4; }
-      else if (crawl) { A.sh.rotation.x = -2.6; A.el.rotation.x = 0.2; }
-      else if (st === 'chase') { A.sh.rotation.x = -1.2 + s * 0.3; A.el.rotation.x = -0.4; }
-      else { A.sh.rotation.x = s * 0.5; A.el.rotation.x = -0.25 - Math.abs(s) * 0.3; }
-    });
-    // head: look at the targeted player (or the local player when staring at us)
+    // head target: the player he is focused on (or us)
     const me = this.profile?.id;
     let look = null;
     if (f.la === me) look = head;
-    else if (f.la != null) { const av = this.avatars.get(f.la); if (av) look = new THREE.Vector3(av.cur.x, av.cur.hh, av.cur.z); }
-    if (look && !flinch) {
-      const local = F.root.worldToLocal(look.clone());
-      F.neck.rotation.y = Math.max(-1.2, Math.min(1.2, Math.atan2(-local.x, -local.z)));
-      F.head.rotation.x = -0.2;
-    } else {
-      F.neck.rotation.y = st === 'search' ? Math.sin(t * 1.3) * 0.9 : Math.sin(t * 0.5) * 0.15;
-      F.head.rotation.x = flinch ? 0.6 : 0;
-    }
-    F.jaw.position.y = -0.13 - (st === 'chase' ? Math.abs(Math.sin(t * 10)) * 0.04 : 0);
-    F.torso.position.y = Math.sin(t * 2.2) * 0.012;
+    else if (f.la != null) { const av = this.avatars.get(f.la); if (av) look = new THREE.Vector3(av.cur.x, av.cur.y + av.cur.hh, av.cur.z); }
+    animateFredrickModel(this.fred, f.st, speed, dt, t, look);
   }
 
   // ------------------------------------------------------------------ network
@@ -728,7 +705,8 @@ export class Game {
     if (res.collected || res.trinket != null) { this.audio.play('coin', { volume: 0.8, subtitle: false }); this.burstAt('coins', new THREE.Vector3(it.x, LEVELS[it.lv].floor + (it.y || 0.2) + 0.2, it.z)); }
     switch (res.ui) {
       case 'computer': return this.openMenu('play', 'OLD COMPUTER');
-      case 'shop': return this.openMenu('shop', 'FREIGHT FEST SHOP');
+      case 'shop': return this.openShop(res.item);
+      case 'wardrobe': return this.openMenu('inventory', 'FITTING ROOM');
       case 'leaderboard': return this.openMenu('leaderboard', 'LEADERBOARD');
       case 'staff': return this.openUI(new StaffScreen(this));
       case 'keypad': return this.openUI(new KeypadScreen(this, res.id, res.digits, it.label));
@@ -775,7 +753,7 @@ export class Game {
   }
 
   vrGrab(c) {
-    const hand = c.grip.getWorldPosition(new THREE.Vector3());
+    const hand = this.controls.handPos(c);
     let best = null, bd = 0.45;
     for (const pr of Object.values(this.props)) {
       if (pr.lv !== this.lv || pr.holder != null) continue;
@@ -800,7 +778,7 @@ export class Game {
 
   vrRelease(c) {
     if (!c.holding) return;
-    const p = c.grip.getWorldPosition(new THREE.Vector3());
+    const p = this.controls.handPos(c);
     const [cx, cz] = this.controls.collide(p.x, p.z, 0.1);
     c.holding = null;
     this.dropHeld(new THREE.Vector3(cx, p.y, cz));
@@ -810,7 +788,8 @@ export class Game {
     const tool = this.profile.equipped.tool;
     if (!['staff_kick_hammer', 'staff_hammer_skin', 'toy_hammer'].includes(tool)) return;
     if ((this.swingCd || 0) > performance.now()) return;
-    const hand = c.grip.getWorldPosition(new THREE.Vector3());
+    if (c.blockedT > 0.5) return; // no hitting people through a wall
+    const hand = this.controls.handPos(c);
     for (const [id, av] of this.avatars) {
       if (av.lv !== this.lv) continue;
       const body = new THREE.Vector3(av.cur.x, av.cur.y + av.cur.hh * 0.7, av.cur.z);
@@ -984,6 +963,19 @@ export class Game {
     this.openUI(new MenuScreen(this, tab, title));
   }
 
+  // The shop menu, optionally jumping straight to one item (from a display in the shop).
+  openShop(itemId = null) {
+    const s = new MenuScreen(this, 'shop', 'PROVISIONS  ·  for the night shift');
+    const it = itemId && ITEM_MAP[itemId];
+    if (it) {
+      s.shopCat = it.minRole ? 'staff' : it.slot;
+      s.selected = it.id;
+      s.focusItem = it.id;
+    }
+    this.openUI(s);
+    if (it && this.controls.vr) this.previewItem(it.id);
+  }
+
   onUiClosed() {
     this.ui.mesh.visible = false;
     this.ui.canvas.remove();
@@ -1093,7 +1085,7 @@ export class Game {
       if (pr.holder === me) {
         m.visible = true;
         const rc = this.controls.vr ? this.controls.ctrl.find((c) => c.holding === pr.id) || this.controls.rightCtrl() : null;
-        if (rc) { rc.grip.getWorldPosition(m.position); m.position.y -= 0.08; }
+        if (rc) { this.controls.handPos(rc, m.position); m.position.y -= 0.08; }
         else {
           const head = this.controls.getHead(new THREE.Vector3());
           const d = this.controls.viewDir(new THREE.Vector3());
@@ -1215,6 +1207,34 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ main loop
+  // Fitting room "mirrors": a double of you stands in the booth wearing whatever you have
+  // equipped, so you can see your outfit. It mostly copies you. Mostly.
+  updateMirrors(dt, t) {
+    const booths = [[8.8, -11.6], [10.15, -11.6]];
+    if (!this.mirrors) this.mirrors = booths.map(([x, z]) => ({ x, z, av: null, key: '' }));
+    const head = this.controls.getHead(new THREE.Vector3());
+    const floor = LEVELS[this.lv].floor;
+    const eq = this.profile?.equipped || {};
+    const key = JSON.stringify(eq);
+    for (const m of this.mirrors) {
+      const d = Math.hypot(head.x - m.x, head.z - m.z);
+      const want = this.lv === 'surface' && d < 3.4 && head.z > m.z + 0.3 && this.level?.shopGroup?.visible;
+      if (!want) { if (m.av) m.av.root.visible = false; continue; }
+      if (!m.av) {
+        m.av = new Avatar({ id: this.profile.id, name: '', level: 1, equipped: { ...eq } });
+        m.av.root.remove(m.av.tag);
+        this.engine.scene.add(m.av.root);
+        m.key = key;
+      }
+      if (m.key !== key) { m.av.setEquipped({ ...eq }); m.key = key; }
+      m.av.root.visible = true;
+      let yaw = Math.atan2(-(head.x - m.x), -(head.z - m.z));
+      if (Math.sin(t * 0.21) > 0.993) yaw += 0.7; // every so often it looks somewhere else
+      m.av.setTarget({ x: m.x + Math.max(-0.25, Math.min(0.25, (head.x - m.x) * 0.5)), z: m.z, y: floor, hh: Math.max(0.6, Math.min(1.9, head.y - floor)), yaw, pitch: -this.controls.cameraPitch() * 0.6, flags: 0, lh: null, rh: null });
+      m.av.update(dt, t);
+    }
+  }
+
   sendPose(tp = false) {
     const c = this.controls;
     const head = c.getHead(new THREE.Vector3());
@@ -1223,9 +1243,10 @@ export class Game {
     if (c.vr) {
       const hand = (ctrl) => {
         if (!ctrl) return null;
-        const p = ctrl.grip.getWorldPosition(new THREE.Vector3());
-        const q = ctrl.grip.getWorldQuaternion(new THREE.Quaternion());
-        return [p.x, p.y, p.z, q.x, q.y, q.z, q.w];
+        const p = c.handPos(ctrl);
+        const q = ctrl.anchor.getWorldQuaternion(new THREE.Quaternion());
+        const curl = ctrl.curl || [0, 0];
+        return [p.x, p.y, p.z, q.x, q.y, q.z, q.w, curl[0], curl[1]];
       };
       pose.lh = hand(c.leftCtrl());
       pose.rh = hand(c.rightCtrl());
@@ -1249,6 +1270,8 @@ export class Game {
     this.updateMonsters(dt, t);
     this.updateProps(dt);
     this.level?.update(dt, t);
+    { const hp = this.controls.getHead(new THREE.Vector3()); this.level?.cull(hp.x, hp.z); }
+    if (this.started) this.updateMirrors(dt, t);
     this.effects.update(dt, head);
     this.jumpscare.update(dt);
     // lighting
@@ -1257,7 +1280,7 @@ export class Game {
     const tool = this.profile?.equipped?.tool;
     const lightTool = this.lightOn && ['flashlight', 'lantern', 'glow_stick'].includes(tool) ? tool : null;
     const rc = this.controls.vr ? this.controls.rightCtrl() : null;
-    const lightPos = rc ? rc.grip.getWorldPosition(new THREE.Vector3()) : head.clone().add(new THREE.Vector3(0, -0.15, 0));
+    const lightPos = rc ? this.controls.handPos(rc) : head.clone().add(new THREE.Vector3(0, -0.15, 0));
     const lightDir = rc ? new THREE.Vector3(0, 0, -1).applyQuaternion(rc.ray.getWorldQuaternion(new THREE.Quaternion())) : this.controls.viewDir(new THREE.Vector3());
     eng.flash.position.copy(lightPos);
     eng.flash.target.position.copy(lightPos).addScaledVector(lightDir, 6);

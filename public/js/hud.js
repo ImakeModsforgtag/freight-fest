@@ -65,7 +65,7 @@ export class HUD {
     ctx.scale(s, s);
     const W = w / s, H = h / s;
     const txt = (t, x, y, size, color = '#efe6d2', align = 'left', bold = false) => {
-      ctx.font = `${bold ? 'bold ' : ''}${size}px Georgia`;
+      ctx.font = `${bold ? 'bold ' : ''}${size}px "Courier New", monospace`;
       ctx.textAlign = align;
       ctx.fillStyle = 'rgba(0,0,0,0.7)';
       ctx.fillText(t, x + 2, y + 2);
@@ -123,7 +123,7 @@ export class HUD {
       }
       if (this.prompt) {
         const py = vr ? H / 2 + 70 : H / 2 + 60;
-        ctx.font = 'bold 20px Georgia';
+        ctx.font = 'bold 19px "Courier New", monospace';
         const tw = ctx.measureText(this.prompt).width + 36;
         ctx.fillStyle = 'rgba(12,9,7,0.7)';
         ctx.beginPath(); ctx.roundRect(W / 2 - tw / 2, py - 26, tw, 38, 8); ctx.fill();
@@ -137,7 +137,7 @@ export class HUD {
       const a = Math.min(1, (5000 - (now - n.t)) / 600);
       ctx.globalAlpha = a;
       const color = { achievement: '#ffd040', coins: '#ffe08a', danger: '#ff6a4a', staff: '#38e070', friend: '#7fc8ff', level: '#c080ff', announce: '#ff9a40' }[n.kind] || '#efe6d2';
-      ctx.font = 'bold 19px Georgia';
+      ctx.font = 'bold 18px "Courier New", monospace';
       const tw = Math.min(W - 60, ctx.measureText(n.text).width + 40);
       ctx.fillStyle = 'rgba(12,9,7,0.72)';
       ctx.beginPath(); ctx.roundRect(W / 2 - tw / 2, ny - 24, tw, 34, 8); ctx.fill();
