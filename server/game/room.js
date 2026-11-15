@@ -1,0 +1,774 @@
+// One isolated game room (one instance of the Freight house). Everything that matters is
+// decided here on the server: positions are validated, doors/monsters/events are owned by
+// the room, and rewards are only granted after range / line-of-sight / permission checks.
+import * as hub from '../hub.js';
+import * as store from '../store.js';
+import { config } from '../config.js';
+import {
+  DOORS, DOOR_MAP, INTERACT_MAP, zoneAt, blocked, LEVELS, SPAWNS, SPAWN_YAW, TELEPORTS,
+  COLLECTIBLES, TRINKET_SPOTS, TRINKETS_PER_DAY, GRABBABLES, SOLID, doorBox, segmentHitsBox,
+} from '../../shared/world.js';
+import { ITEM_MAP } from '../../shared/catalog.js';
+import { DRAWINGS } from '../../shared/lore.js';
+import { can, canActOn, rank } from '../../shared/roles.js';
+import { hashString, seededRandom } from '../../shared/achievements.js';
+import { Gary } from './gary.js';
+import { Fredrick } from './fredrick.js';
+import { Watcher } from './watcher.js';
+import { Events } from './events.js';
+
+const MAX_SPEED = 6.2;
+const AWAY_GRACE_MS = 30000;
+const now = () => Date.now();
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : NaN);
+const r2 = (v) => Math.round(v * 100) / 100;
+const r3 = (v) => Math.round(v * 1000) / 1000;
+const ok = (extra = {}) => ({ ok: true, ...extra });
+const fail = (error) => ({ ok: false, error });
+const LV_INDEX = { surface: 0, basement: 1, bunker: 2 };
+const PROP_REST = { teddy: 0.0, ball: 0.14, duck: 0.0, toy_car: 0.0, doll: 0.0, bucket: 0.0, skull: 0.0 };
+
+export function trinketIndices(day) {
+  const rnd = seededRandom(hashString('trinkets:' + day));
+  const pool = TRINKET_SPOTS.map((_, i) => i);
+  const out = [];
+  while (out.length < TRINKETS_PER_DAY && pool.length) out.push(pool.splice(Math.floor(rnd() * pool.length), 1)[0]);
+  return out.sort((a, b) => a - b);
+}
+
+export function isMuted(o) {
+  return !!(o.mutedUntil && new Date(o.mutedUntil).getTime() > now());
+}
+
+export class Room {
+  constructor(manager, opts) {
+    this.manager = manager;
+    this.code = opts.code;
+    this.name = opts.name;
+    this.isPublic = opts.isPublic;
+    this.maxPlayers = opts.maxPlayers;
+    this.createdBy = opts.createdBy;
+    this.createdAt = now();
+    this.players = new Map();
+    this.kicked = new Map();
+    this.emptySince = now();
+    this.secondTimer = 0;
+    this.revengeParticipants = null;
+    this.resetWorld();
+  }
+
+  resetWorld() {
+    for (const t of Object.values(this.doorTimers || {})) clearTimeout(t);
+    this.doorTimers = {};
+    this.doors = Object.fromEntries(DOORS.map((d) => [d.id, false]));
+    this.unlocked = { bunker: false, bunkerVault: false };
+    this.props = Object.fromEntries(GRABBABLES.map((g) => [g.id, { ...g, holder: null }]));
+    if (this.events) this.events.stopAll();
+    this.gary = new Gary(this);
+    this.fredrick = new Fredrick(this);
+    this.watcher = new Watcher(this);
+    this.events = new Events(this, this.manager.settings);
+    this.day = store.dayKey();
+    this.trinkets = trinketIndices(this.day);
+  }
+
+  get channel() {
+    return 'room:' + this.code;
+  }
+
+  emit(event, data) {
+    const io = hub.io();
+    if (io) io.to(this.channel).emit(event, data);
+  }
+
+  activePlayers() {
+    const out = [];
+    for (const p of this.players.values()) if (!p.away) out.push(p);
+    return out;
+  }
+
+  // ---------- membership ----------
+  addPlayer(o) {
+    const [sx, sz] = SPAWNS[Math.floor(Math.random() * SPAWNS.length)];
+    const p = {
+      id: o.id, o, lv: 'surface', x: sx, z: sz, hh: 1.6, yaw: SPAWN_YAW, pitch: 0, lh: null, rh: null,
+      vr: false, fl: false, speed: 0, lastPoseAt: now(), tpSeq: 1, zone: null, away: false, awaySince: 0,
+      caught: false, caughtUntil: 0, invisible: false, invisibleUntil: 0, phantomUntil: 0, shieldUntil: 0,
+      cd: {}, rejects: 0, lastCorrect: 0, noiseAt: 0, keypadTries: [], joinedAt: now(),
+    };
+    Object.defineProperties(p, {
+      role: { get: () => o.role },
+      equipped: { get: () => o.equipped || {} },
+      name: { get: () => o.displayName },
+      level: { get: () => o.level },
+      title: { get: () => o.title },
+    });
+    this.players.set(o.id, p);
+    o.socket?.join(this.channel);
+    this.emit('player:join', this.publicPlayer(p));
+    store.logActivity('room_join', o.id, this.code);
+    this.award(p, 'welcome_home');
+    return p;
+  }
+
+  removePlayer(id, reason = 'left') {
+    const p = this.players.get(id);
+    if (!p) return;
+    this.releaseProps(p);
+    this.players.delete(id);
+    p.o.socket?.leave(this.channel);
+    this.emit('player:leave', { id, reason });
+    store.logActivity('room_leave', id, this.code, { reason });
+    if (this.players.size === 0) this.emptySince = now();
+  }
+
+  setAway(id) {
+    const p = this.players.get(id);
+    if (!p) return;
+    p.away = true;
+    p.awaySince = now();
+    this.releaseProps(p);
+    this.emit('player:away', { id });
+  }
+
+  resume(o) {
+    const p = this.players.get(o.id);
+    if (!p) return null;
+    p.o = o;
+    p.away = false;
+    p.tpSeq++;
+    p.lastPoseAt = now();
+    o.socket?.join(this.channel);
+    this.emit('player:join', this.publicPlayer(p));
+    return p;
+  }
+
+  publicPlayer(p) {
+    return {
+      id: p.id, name: p.name, role: p.role, level: p.level, title: p.title, equipped: p.equipped,
+      lv: p.lv, x: r2(p.x), z: r2(p.z), hh: r2(p.hh), yaw: r2(p.yaw), muted: isMuted(p.o), away: p.away,
+    };
+  }
+
+  publicProp(pr) {
+    return { id: pr.id, type: pr.type, lv: pr.lv, x: r2(pr.x), y: r2(pr.y), z: r2(pr.z), holder: pr.holder };
+  }
+
+  state(forId) {
+    const me = this.players.get(forId);
+    return {
+      code: this.code, name: this.name, isPublic: this.isPublic, maxPlayers: this.maxPlayers,
+      players: [...this.players.values()].filter((p) => !p.away).map((p) => this.publicPlayer(p)),
+      you: me ? { id: me.id, lv: me.lv, x: me.x, z: me.z, yaw: me.yaw, seq: me.tpSeq } : null,
+      doors: this.doors, unlocked: this.unlocked,
+      props: Object.values(this.props).map((pr) => this.publicProp(pr)),
+      events: this.events.list(), day: this.day, trinkets: this.trinkets,
+      gary: this.gary.state(), fredrick: this.fredrick.state_(), watcher: this.watcher.state(),
+      serverTime: now(),
+    };
+  }
+
+  // ---------- helpers used by monsters ----------
+  isLooking(p, tx, ty, tz, coneDeg, maxDist, { opaque = true } = {}) {
+    if (p.away) return false;
+    const floor = LEVELS[p.lv].floor;
+    const ex = p.x, ey = floor + p.hh, ez = p.z;
+    const dx = tx - ex, dy = floor + ty - ey, dz = tz - ez;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > maxDist) return false;
+    if (dist < 0.35) return true;
+    const cp = Math.cos(p.pitch);
+    const fx = -Math.sin(p.yaw) * cp, fy = Math.sin(p.pitch), fz = -Math.cos(p.yaw) * cp;
+    const dot = (fx * dx + fy * dy + fz * dz) / dist;
+    if (dot < Math.cos((coneDeg * Math.PI) / 180)) return false;
+    return !blocked(p.lv, ex, ez, tx, tz, this.doors, { opaque, pad: -0.03 });
+  }
+
+  isAnyoneLooking(lv, x, y, z, { cone = 60, maxDist = 30 } = {}) {
+    for (const p of this.players.values()) {
+      if (p.away || p.caught || p.lv !== lv) continue;
+      if (this.isLooking(p, x, y, z, cone, maxDist)) return true;
+    }
+    return false;
+  }
+
+  nearestPlayer(lv, x, z, maxDist, filter) {
+    let best = null, bd = maxDist;
+    for (const p of this.players.values()) {
+      if (p.away || p.lv !== lv || !filter(p)) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  award(p, achId) {
+    const set = p.o.achSet || (p.o.achSet = new Set());
+    if (set.has(achId)) return Promise.resolve(null);
+    set.add(achId);
+    return store.unlockAchievement(p.id, achId)
+      .then((a) => { if (a) store.pushProfile(p.id); return a; })
+      .catch((e) => { set.delete(achId); console.error('[award]', e.message); return null; });
+  }
+
+  daily(p, challengeId, by = 1) {
+    store.progressDaily(p.id, challengeId, by).catch((e) => console.error('[daily]', e.message));
+  }
+
+  catchPlayer(p, monster) {
+    const t = now();
+    if (p.caught || p.away || p.caughtUntil > t) return false;
+    if (p.shieldUntil > t) {
+      this.emit('fx', { type: 'shield_block', id: p.id, monster });
+      return false;
+    }
+    p.caughtUntil = t + 3300;
+    p.caught = true;
+    this.releaseProps(p);
+    this.emit('caught', { id: p.id, monster });
+    this.award(p, monster === 'gary' ? 'caught_gary' : 'caught_fredrick');
+    store.incStat(p.id, 'caught_' + monster).catch(() => {});
+    setTimeout(() => {
+      if (this.players.get(p.id) === p) this.respawn(p);
+    }, 2600);
+    return true;
+  }
+
+  respawn(p) {
+    const [sx, sz] = SPAWNS[Math.floor(Math.random() * SPAWNS.length)];
+    this.teleport(p, { lv: 'surface', x: sx, z: sz, yaw: SPAWN_YAW }, 'respawn');
+  }
+
+  teleport(p, dest, reason = 'teleport') {
+    this.releaseProps(p);
+    p.lv = dest.lv;
+    p.x = dest.x;
+    p.z = dest.z;
+    if (dest.yaw != null) p.yaw = dest.yaw;
+    p.tpSeq++;
+    p.lastPoseAt = now();
+    p.speed = 0;
+    p.zone = null;
+    hub.toPlayer(p.id, 'teleport', { lv: p.lv, x: p.x, z: p.z, yaw: dest.yaw ?? null, seq: p.tpSeq, reason });
+  }
+
+  // ---------- movement ----------
+  moveBlocked(lv, ax, az, bx, bz) {
+    const inside = (b) => ax > b.minX && ax < b.maxX && az > b.minZ && az < b.maxZ;
+    for (const b of SOLID[lv]) if (!inside(b) && segmentHitsBox(ax, az, bx, bz, b, -0.05)) return true;
+    for (const d of DOORS) {
+      if (d.lv !== lv) continue;
+      if (d.type !== 'portal' && this.doors[d.id]) continue;
+      const b = doorBox(d);
+      if (!inside(b) && segmentHitsBox(ax, az, bx, bz, b, -0.05)) return true;
+    }
+    return false;
+  }
+
+  handlePose(p, d) {
+    if (!d || typeof d !== 'object' || p.away) return;
+    if (d.s !== p.tpSeq) return; // stale pose from before a teleport
+    const x = num(d.x), z = num(d.z), yaw = num(d.yaw), pitch = num(d.pitch), hh = num(d.hh);
+    if ([x, z, yaw, pitch, hh].some(Number.isNaN)) return;
+    const t = now();
+    const dt = Math.min(1.0, Math.max(0.02, (t - p.lastPoseAt) / 1000));
+    p.lastPoseAt = t;
+    p.yaw = yaw % (Math.PI * 2);
+    p.pitch = Math.max(-1.55, Math.min(1.55, pitch));
+    p.hh = Math.max(0.4, Math.min(2.2, hh));
+    p.vr = !!d.vr;
+    p.fl = !!d.fl;
+    if (p.caught) return;
+
+    const dist = Math.hypot(x - p.x, z - p.z);
+    let valid = true;
+    if (d.tp) {
+      valid = dist <= 9.5 && t - (p.lastTp || 0) > 250;
+      if (valid) p.lastTp = t;
+    } else valid = dist <= MAX_SPEED * dt * 1.4 + 0.4;
+    if (valid && dist > 0.0005 && this.moveBlocked(p.lv, p.x, p.z, x, z)) valid = false;
+    if (valid && !zoneAt(p.lv, x, z, 0.35)) valid = false;
+
+    if (valid) {
+      p.speed = p.speed * 0.6 + (dist / dt) * 0.4;
+      p.x = x;
+      p.z = z;
+      p.rejects = 0;
+    } else {
+      p.rejects++;
+      p.needsCorrect = true;
+      if (t - p.lastCorrect > 150) this.sendCorrection(p);
+    }
+
+    const hand = (h) => {
+      if (!Array.isArray(h) || h.length !== 7 || !h.every((v) => Number.isFinite(v))) return null;
+      const floor = LEVELS[p.lv].floor;
+      if (Math.hypot(h[0] - p.x, h[1] - (floor + p.hh), h[2] - p.z) > 1.8) return null;
+      return h;
+    };
+    p.lh = p.vr ? hand(d.lh) : null;
+    p.rh = p.vr ? hand(d.rh) : null;
+  }
+
+  sendCorrection(p) {
+    p.lastCorrect = now();
+    p.needsCorrect = false;
+    p.tpSeq++; // poses sent before the client applies this correction are ignored
+    hub.toPlayer(p.id, 'correct', { lv: p.lv, x: p.x, z: p.z, seq: p.tpSeq });
+  }
+
+  updateZone(p) {
+    const z = zoneAt(p.lv, p.x, p.z, 0.3);
+    if (z && z.restrict && rank(p.role) < rank(z.restrict)) {
+      const dest = z.id === 'vault_room' && rank(p.role) >= rank('STAFF') ? TELEPORTS.vault_eject : TELEPORTS.staff_eject;
+      this.teleport(p, dest, 'denied');
+      this.emit('fx', { type: 'access_denied', id: p.id });
+      hub.notify(p.id, 'ACCESS DENIED', 'danger');
+      return;
+    }
+    const id = z ? z.id : null;
+    if (id === p.zone) return;
+    const prev = p.zone;
+    p.zone = id;
+    if (!z) return;
+    if (z.id === 'backyard') {
+      this.award(p, 'explore_backyard');
+      if (prev === 'rear_hall') this.daily(p, 'backyard_trips');
+    }
+    if (z.id === 'shed') { this.award(p, 'visit_shed'); this.daily(p, 'shed'); }
+    if (z.lv === 'basement' && !['drawing_storage', 'boiler_room', 'basement_main'].includes(prev)) {
+      this.award(p, 'explore_basement');
+      this.daily(p, 'basement');
+    }
+    if (z.id === 'secret_room') { this.award(p, 'discover_bookshelf'); this.daily(p, 'bookshelf'); }
+    if (z.lv === 'bunker' && !(prev || '').startsWith('bunker')) { this.award(p, 'find_bunker'); this.daily(p, 'bunker'); }
+  }
+
+  // ---------- doors ----------
+  setDoor(id, open, autoClose = 0) {
+    this.doors[id] = open;
+    clearTimeout(this.doorTimers[id]);
+    if (open && autoClose > 0) this.doorTimers[id] = setTimeout(() => this.tryAutoClose(id), autoClose * 1000);
+    this.emit('door', { id, open });
+  }
+
+  tryAutoClose(id) {
+    const d = DOOR_MAP[id];
+    const b = doorBox(d);
+    const someoneInDoorway = this.activePlayers().some((p) =>
+      p.lv === d.lv && p.x > b.minX - 0.45 && p.x < b.maxX + 0.45 && p.z > b.minZ - 0.45 && p.z < b.maxZ + 0.45);
+    if (someoneInDoorway) { this.doorTimers[id] = setTimeout(() => this.tryAutoClose(id), 1500); return; }
+    this.setDoor(id, false);
+  }
+
+  useDoor(p, doorId) {
+    const d = DOOR_MAP[doorId];
+    if (!d) return fail('No door.');
+    switch (d.type) {
+      case 'locked':
+        this.emit('fx', { type: 'door_rattle', id: doorId });
+        return fail('It will not open. The handle feels cold.');
+      case 'normal':
+        this.setDoor(doorId, !this.doors[doorId]);
+        return ok();
+      case 'role': {
+        const perm = doorId === 'staff' ? 'staffRoom' : 'vault';
+        if (!can(p.role, perm)) {
+          this.emit('fx', { type: 'access_denied', id: p.id, door: doorId });
+          store.logActivity('access_denied', p.id, this.code, { door: doorId });
+          return fail('ACCESS DENIED');
+        }
+        const open = !this.doors[doorId];
+        this.setDoor(doorId, open, open ? d.autoClose : 0);
+        if (doorId === 'vault' && open) {
+          this.emit('fx', { type: 'vault_open' });
+          this.award(p, 'staff_vault');
+        }
+        return ok();
+      }
+      case 'secret':
+        return fail('Just an old bookshelf... one of the books looks out of place.');
+      case 'code':
+        if (!this.unlocked[doorId]) return fail('Locked tight. A keypad glows beside it.');
+        this.setDoor(doorId, !this.doors[doorId]);
+        return ok();
+      default:
+        return fail('Nothing happens.');
+    }
+  }
+
+  // ---------- interactions ----------
+  resolveInteractable(id) {
+    if (typeof id !== 'string' || id.length > 40) return null;
+    const it = INTERACT_MAP[id];
+    if (it) return it;
+    if (id.startsWith('trinket:')) {
+      const idx = Number(id.slice(8));
+      if (this.trinkets.includes(idx)) {
+        const s = TRINKET_SPOTS[idx];
+        return { id, kind: 'trinket', lv: s[0], x: s[1], z: s[2], r: 1.6, idx };
+      }
+    }
+    return null;
+  }
+
+  async interact(p, id) {
+    const it = this.resolveInteractable(id);
+    if (!it) return fail('Nothing to interact with.');
+    if (p.caught) return fail('...');
+    if (it.lv !== p.lv || Math.hypot(p.x - it.x, p.z - it.z) > it.r + 0.75) return fail('You are too far away.');
+
+    switch (it.kind) {
+      case 'door':
+        return this.useDoor(p, it.door);
+      case 'redbook':
+      case 'lever':
+        this.setDoor('bookshelf', true, DOOR_MAP.bookshelf.autoClose);
+        this.emit('fx', { type: 'bookshelf' });
+        return ok({ message: it.kind === 'redbook' ? 'Click. The whole bookshelf grinds sideways...' : 'The lever creaks. The bookshelf slides open.' });
+      case 'hatch':
+        this.emit('fx', { type: 'hatch', lv: 'surface' });
+        this.teleport(p, TELEPORTS[it.to], 'hatch');
+        return ok();
+      case 'ladder':
+        this.teleport(p, TELEPORTS[it.to], 'ladder');
+        return ok();
+      case 'portal':
+        if (!this.unlocked.bunker) return fail('Sealed tight. The rusty keypad beside it blinks red.');
+        this.teleport(p, TELEPORTS.bunker_arrive, 'bunker');
+        return ok({ message: 'You descend a long, freezing ladder...' });
+      case 'note': {
+        const isNew = await store.discover(p.id, 'note', it.note);
+        if (isNew) {
+          await store.addXp(p.id, 15, 'note');
+          this.daily(p, 'notes');
+          const n = (await store.discoveries(p.id, 'note')).length;
+          if (n >= 8) this.award(p, 'lore_hunter');
+          store.pushProfile(p.id);
+        }
+        return ok({ ui: 'note', note: it.note });
+      }
+      case 'collectible': {
+        const isNew = await store.discover(p.id, 'collectible', it.col);
+        if (!isNew) return ok({ message: 'You already found this one.' });
+        await store.addCoins(p.id, 40, 'collectible:' + it.col);
+        await store.addXp(p.id, 50, 'collectible');
+        await store.incStat(p.id, 'collectibles');
+        const n = (await store.discoveries(p.id, 'collectible')).length;
+        if (n >= 5) this.award(p, 'collector_5');
+        if (n >= COLLECTIBLES.length) this.award(p, 'collector_all');
+        await store.pushProfile(p.id);
+        return ok({ message: `Found: ${it.label}! +40 coins, +50 XP (${n}/${COLLECTIBLES.length})`, collected: it.col });
+      }
+      case 'trinket': {
+        const isNew = await store.discover(p.id, 'trinket', `${this.day}:${it.idx}`);
+        if (!isNew) return ok({ message: 'You already found this trinket today.' });
+        await store.addCoins(p.id, 15, 'trinket');
+        await store.addXp(p.id, 10, 'trinket');
+        this.daily(p, 'trinkets');
+        await store.pushProfile(p.id);
+        return ok({ message: 'Hidden trinket found! +15 coins', trinket: it.idx });
+      }
+      case 'pickup': {
+        if (await store.hasItem(p.id, it.item)) return ok({ message: 'You already have one of these.' });
+        await store.grantItem(p.id, it.item, 'found');
+        await store.pushProfile(p.id);
+        return ok({ message: `You picked up a ${ITEM_MAP[it.item].name}! Equip it from your inventory.` });
+      }
+      case 'armor': {
+        if (!can(p.role, 'vault')) return fail('ACCESS DENIED');
+        if (p.zone !== 'vault_room') return fail('You need to be inside the vault.');
+        await store.grantItem(p.id, it.item, 'vault');
+        await this.manager.equip(p.o, it.item);
+        await store.logStaff(p.id, 'vault_claim', p.id, { item: it.item });
+        return ok({ message: `${ITEM_MAP[it.item].name} equipped. Use its ability with F (desktop) or B (VR).` });
+      }
+      case 'staffcostume': {
+        if (!can(p.role, 'staffItems')) return fail('ACCESS DENIED');
+        await store.grantItem(p.id, 'staff_suit', 'staff');
+        await this.manager.equip(p.o, 'staff_suit');
+        return ok({ message: 'Staff Uniform equipped. Your floating label shows your real role.' });
+      }
+      case 'cabinet': {
+        const found = await store.discoveries(p.id, 'collectible');
+        if (!found.includes('rusty_key')) return fail('Locked. There is a small, rusty keyhole.');
+        const a = await this.award(p, 'open_cabinet');
+        if (!a) return ok({ message: 'The cabinet is empty now. Just dust and a smell of old paper.' });
+        return ok({ message: 'The rusty key turns! Inside: a pair of round glasses and a pile of coins.' });
+      }
+      case 'drawings': {
+        if ((p.cd.drawings || 0) > now()) return fail('You are still looking through the last pile.');
+        p.cd.drawings = now() + 2500;
+        const d = DRAWINGS[Math.floor(Math.random() * DRAWINGS.length)];
+        await store.discover(p.id, 'drawing', d.id);
+        if (d.secret) { this.award(p, 'secret_drawing'); this.daily(p, 'secret_drawing'); }
+        return ok({ ui: 'drawing', drawing: d.id });
+      }
+      case 'vaultchest': {
+        if (p.zone !== 'bunker_vault') return fail('You need to be inside the vault.');
+        const a = await this.award(p, 'bunker_vault');
+        await store.grantItem(p.id, 'lab_coat', 'secret');
+        await store.pushProfile(p.id);
+        return ok({ message: a ? 'Inside: a goat skull mask, a lab coat and 400 coins!' : 'The chest is empty except for dust and a single gray hair.' });
+      }
+      case 'trampoline':
+        return ok({ message: this.fredrick.state === 'sleeping' ? 'You hear slow, heavy breathing coming from underneath...' : 'The torn trampoline sags. Something big was lying under it.' });
+      case 'swing':
+        this.emit('fx', { type: 'swing' });
+        return ok();
+      case 'tv':
+        this.emit('fx', { type: 'tv' });
+        return ok({ message: 'Static... for a second you see the backyard on the screen. Something is standing by the fence.' });
+      case 'boiler':
+        this.emit('fx', { type: 'boiler_bang' });
+        return ok({ message: 'The boiler groans. On the far wall, a rusty panel with a keypad.' });
+      case 'staffpanel':
+        if (!can(p.role, 'staffPanel')) {
+          this.emit('fx', { type: 'access_denied', id: p.id });
+          return fail('ACCESS DENIED');
+        }
+        return ok({ ui: 'staff' });
+      case 'keypad':
+        return ok({ ui: 'keypad', target: it.target, digits: it.digits, id: it.id });
+      case 'clock':
+      case 'computer':
+      case 'shop':
+      case 'leaderboard':
+      case 'monitors':
+      case 'map':
+        return ok({ ui: it.kind });
+      default:
+        return fail('Nothing happens.');
+    }
+  }
+
+  keypad(p, id, code) {
+    const it = INTERACT_MAP[id];
+    if (!it || it.kind !== 'keypad') return fail('No keypad.');
+    if (it.lv !== p.lv || Math.hypot(p.x - it.x, p.z - it.z) > it.r + 0.75) return fail('You are too far away.');
+    const t = now();
+    p.keypadTries = p.keypadTries.filter((x) => t - x < 60000);
+    if (p.keypadTries.length >= 6) return fail('The keypad buzzes and locks up. Wait a minute.');
+    p.keypadTries.push(t);
+    const entered = String(code ?? '').replace(/\D/g, '').slice(0, 8);
+    const expected = it.target === 'bunker' ? config.bunkerCode : config.bunkerVaultCode;
+    if (entered !== expected) {
+      this.emit('fx', { type: 'keypad_denied', id });
+      return fail('ACCESS DENIED');
+    }
+    this.unlocked[it.target] = true;
+    this.setDoor(it.target, true);
+    this.emit('fx', { type: 'keypad_ok', id });
+    store.logActivity('unlock', p.id, this.code, { target: it.target });
+    return ok({ message: it.target === 'bunker' ? 'The heavy door unlocks with a hiss of stale air...' : 'The specimen vault door clunks open.' });
+  }
+
+  // ---------- tools ----------
+  async tool(p, d) {
+    const toolId = p.equipped.tool;
+    if (!toolId || d.tool !== toolId) return fail('Equip that tool first.');
+    const item = ITEM_MAP[toolId];
+    if (item.minRole && rank(p.role) < rank(item.minRole)) return fail('Not authorized.');
+    if (p.caught) return fail('...');
+    const t = now();
+    const cool = (key, ms) => {
+      if ((p.cd[key] || 0) > t) return false;
+      p.cd[key] = t + ms;
+      return true;
+    };
+    const target = d.target != null ? this.players.get(Number(d.target)) : null;
+    const validTarget = target && !target.away && target.id !== p.id && target.lv === p.lv;
+
+    switch (toolId) {
+      case 'gold_blaster': {
+        if (!this.manager.settings.goldBlasterEnabled) return fail('The Gold Blaster is disabled right now.');
+        if (!cool('blaster', 900)) return fail('Recharging...');
+        this.emit('fx', { type: 'blaster', id: p.id });
+        if (!validTarget) return ok();
+        if (!this.isLooking(p, target.x, Math.max(0.8, target.hh - 0.5), target.z, 14, 26)) return ok({ message: 'Missed!' });
+        if ((p.cd.blasterReward || 0) > t) return ok({ message: `Coins recharge in ${Math.ceil((p.cd.blasterReward - t) / 1000)}s.` });
+        const day = store.dayKey();
+        if (!p.o.blasterDay || p.o.blasterDay.day !== day) p.o.blasterDay = { day, n: 0 };
+        if (p.o.blasterDay.n >= 30) return ok({ message: 'Daily Gold Blaster coin limit reached.' });
+        p.cd.blasterReward = t + 15000;
+        p.o.blasterDay.n++;
+        await store.addCoins(target.id, 100, 'gold_blaster', p.id);
+        this.emit('fx', { type: 'coins', id: target.id, amount: 100 });
+        hub.notify(target.id, `${p.name} hit you with the Gold Blaster! +100 COINS`, 'coins');
+        this.award(p, 'generous');
+        store.pushProfile(target.id);
+        return ok({ message: `+100 coins for ${target.name}!` });
+      }
+      case 'staff_kick_hammer':
+      case 'staff_hammer_skin': {
+        if (!can(p.role, 'kickHammer')) return fail('Only staff can use the kick hammer.');
+        if (!cool('hammer', 700)) return fail('...');
+        this.emit('fx', { type: 'hammer_swing', id: p.id });
+        if (d.target == null) return ok();
+        if (Number(d.target) === p.id) return fail('The hammer will never kick its owner.');
+        if (!validTarget) return ok();
+        if (Math.hypot(target.x - p.x, target.z - p.z) > 3.4) return ok({ message: 'Too far away to hit.' });
+        if (!canActOn(p.role, target.role)) return fail('You cannot kick someone of equal or higher rank.');
+        this.emit('fx', { type: 'hammer_hit', id: target.id, by: p.id });
+        await store.logStaff(p.id, 'kick_hammer', target.id, { room: this.code });
+        const tid = target.id;
+        setTimeout(() => this.manager.kickFromRoom(tid, p.id, 'Hit by the Staff Kick Hammer'), 450);
+        return ok({ message: `${target.name} was kicked from the lobby.` });
+      }
+      case 'toy_hammer':
+        if (!cool('toy', 450)) return ok();
+        if (validTarget && Math.hypot(target.x - p.x, target.z - p.z) < 3) this.emit('fx', { type: 'bonk', id: target.id, by: p.id });
+        else this.emit('fx', { type: 'squeak', id: p.id });
+        return ok();
+      case 'noise_maker':
+        if (!cool('noise', 6000)) return fail('Catch your breath first.');
+        this.emit('fx', { type: 'noise', id: p.id, lv: p.lv, x: p.x, z: p.z });
+        if (p.lv === 'surface') this.fredrick.hear(p.x, p.z, 1);
+        return ok();
+      case 'camera': {
+        if (!cool('camera', 2500)) return fail('The flash is recharging.');
+        this.emit('fx', { type: 'flash', id: p.id });
+        let shot = false;
+        const g = this.gary;
+        if (g.spawned && g.lv === p.lv && this.isLooking(p, g.x, g.y + 0.25, g.z, 22, 22)) shot = true;
+        const f = this.fredrick;
+        if (f.active && p.lv === 'surface' && this.isLooking(p, f.x, 1.9, f.z, 22, 30)) {
+          shot = true;
+          if (Math.hypot(f.x - p.x, f.z - p.z) < 12) f.flinch(p);
+        }
+        const w = this.watcher;
+        if (w.visible && w.lv === p.lv && this.isLooking(p, w.x, 1.8, w.z, 22, 55)) shot = true;
+        if (shot) this.award(p, 'photographer');
+        return ok({ message: shot ? 'Got it on film!' : null });
+      }
+      default:
+        return ok();
+    }
+  }
+
+  async ability(p) {
+    const armorId = p.equipped.armor;
+    const item = armorId && ITEM_MAP[armorId];
+    if (!item || !item.ability) return fail('Equip a vault armor set first.');
+    if (rank(p.role) < rank(item.minRole)) return fail('Not authorized.');
+    const t = now();
+    const key = 'ab_' + armorId;
+    if ((p.cd[key] || 0) > t) return fail(`Ability recharging (${Math.ceil((p.cd[key] - t) / 1000)}s).`);
+    const ab = item.ability;
+    const dur = ab.duration * 1000;
+    if (ab.id === 'blink') {
+      const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+      let dest = null;
+      for (let dist = 6; dist >= 1; dist -= 0.5) {
+        const x = p.x + fx * dist, z = p.z + fz * dist;
+        if (zoneAt(p.lv, x, z, 0) && !this.moveBlocked(p.lv, p.x, p.z, x, z)) { dest = { x, z }; break; }
+      }
+      if (!dest) return fail('No room to blink there.');
+      p.cd[key] = t + ab.cooldown * 1000;
+      this.emit('fx', { type: 'ability', id: p.id, ability: ab.id, armor: armorId, duration: ab.duration, from: [p.x, p.z] });
+      this.teleport(p, { lv: p.lv, x: dest.x, z: dest.z, yaw: p.yaw }, 'blink');
+      return ok({ cooldown: ab.cooldown });
+    }
+    p.cd[key] = t + ab.cooldown * 1000;
+    if (ab.id === 'invisible') p.invisibleUntil = t + dur;
+    if (ab.id === 'phantom') p.phantomUntil = t + dur;
+    if (ab.id === 'shield') p.shieldUntil = t + dur;
+    this.emit('fx', { type: 'ability', id: p.id, ability: ab.id, armor: armorId, duration: ab.duration });
+    return ok({ cooldown: ab.cooldown });
+  }
+
+  // ---------- synced grabbable objects ----------
+  grab(p, id) {
+    const pr = this.props[id];
+    if (!pr) return fail('Nothing to grab.');
+    if (pr.holder != null && pr.holder !== p.id) return fail('Someone else is holding that.');
+    if (pr.lv !== p.lv || Math.hypot(pr.x - p.x, pr.z - p.z) > 2.6) return fail('Too far away.');
+    this.releaseProps(p);
+    pr.holder = p.id;
+    this.emit('prop', this.publicProp(pr));
+    return ok();
+  }
+
+  drop(p, id, d = {}) {
+    const pr = this.props[id];
+    if (!pr || pr.holder !== p.id) return fail('You are not holding that.');
+    let x = num(d.x), z = num(d.z);
+    if (Number.isNaN(x) || Number.isNaN(z) || Math.hypot(x - p.x, z - p.z) > 2.2 || !zoneAt(p.lv, x, z, 0)) { x = p.x; z = p.z; }
+    this.placeProp(pr, p.lv, x, z);
+    return ok();
+  }
+
+  placeProp(pr, lv, x, z) {
+    pr.holder = null;
+    pr.lv = lv;
+    pr.x = x;
+    pr.z = z;
+    pr.y = PROP_REST[pr.type] ?? 0;
+    this.emit('prop', this.publicProp(pr));
+  }
+
+  releaseProps(p) {
+    for (const pr of Object.values(this.props)) if (pr.holder === p.id) this.placeProp(pr, p.lv, p.x, p.z);
+  }
+
+  // ---------- simulation ----------
+  snapshot() {
+    const t = now();
+    const ps = [];
+    for (const p of this.players.values()) {
+      if (p.away) continue;
+      let flags = 0;
+      if (p.vr) flags |= 1;
+      if (p.fl) flags |= 2;
+      if (p.invisibleUntil > t) flags |= 4;
+      if (p.phantomUntil > t) flags |= 8;
+      if (p.shieldUntil > t) flags |= 16;
+      if (p.caught) flags |= 32;
+      if (isMuted(p.o)) flags |= 64;
+      ps.push([p.id, LV_INDEX[p.lv], r2(p.x), r2(p.hh), r2(p.z), r2(p.yaw), r2(p.pitch), flags,
+        p.lh ? p.lh.map(r3) : 0, p.rh ? p.rh.map(r3) : 0]);
+    }
+    return { t, p: ps, g: this.gary.state(), f: this.fredrick.state_(), w: this.watcher.state() };
+  }
+
+  tick(dt) {
+    const t = now();
+    for (const p of [...this.players.values()]) {
+      if (p.away && t - p.awaySince > AWAY_GRACE_MS) this.manager.dropAwayPlayer(this, p.id);
+    }
+    const day = store.dayKey();
+    if (day !== this.day) {
+      this.day = day;
+      this.trinkets = trinketIndices(day);
+      this.emit('trinkets', { day, trinkets: this.trinkets });
+    }
+    for (const p of this.players.values()) {
+      if (p.away) continue;
+      p.invisible = p.invisibleUntil > t;
+      p.caught = p.caughtUntil > t;
+      if (p.needsCorrect && t - p.lastCorrect > 150) this.sendCorrection(p);
+      this.updateZone(p);
+    }
+    this.gary.update(dt);
+    this.fredrick.update(dt);
+    this.watcher.update(dt, this.events.enabled('watcher'));
+    this.events.update(dt);
+
+    this.secondTimer += dt;
+    if (this.secondTimer >= 1) {
+      this.secondTimer = 0;
+      for (const p of this.activePlayers()) {
+        if (p.zone !== 'backyard') continue;
+        if (this.fredrick.active) this.award(p, 'night_owl');
+        if (p.speed > 4.2 && t - p.noiseAt > 1500) {
+          p.noiseAt = t;
+          this.fredrick.hear(p.x, p.z, 0.45);
+        }
+      }
+    }
+    if (this.players.size) {
+      const io = hub.io();
+      if (io) io.to(this.channel).volatile.emit('snap', this.snapshot());
+    }
+  }
+}
