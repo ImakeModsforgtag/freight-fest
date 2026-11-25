@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#0b0a09">
+  <title>FREIGHT FEST</title>
+  <link rel="icon" href="/img/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/style.css">
+  <script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+</head>
+<body>
+  <div id="login" class="screen">
+    <div class="login-card">
+      <h1 class="logo">FREIGHT<span>FEST</span></h1>
+      <p class="tagline">Something is seriously wrong with this house.</p>
+      <div class="tabs">
+        <button id="tab-login" class="tab active" type="button">Log in</button>
+        <button id="tab-register" class="tab" type="button">Create account</button>
+      </div>
+      <form id="auth-form" autocomplete="on">
+        <label>Username<input id="f-username" name="username" autocomplete="username" maxlength="16" required></label>
+        <label id="row-display" class="hidden">Display name<input id="f-display" name="displayName" maxlength="20"></label>
+        <label>Password<input id="f-password" name="password" type="password" autocomplete="current-password" maxlength="72" required></label>
+        <button id="auth-submit" class="primary" type="submit">Enter the house</button>
+        <p id="auth-error" class="error" role="alert"></p>
+      </form>
+      <p id="server-status" class="status">Checking server...</p>
+      <p class="hint">Desktop: WASD to move, mouse to look, E to interact, left click to use items, Esc for menu.<br>Meta Quest 3: open this link in the Quest Browser, log in, then press ENTER VR.</p>
+    </div>
+  </div>
+
+  <div id="loading" class="screen hidden"><div class="loading-text">Unlocking the front door<span class="dots">...</span></div><div id="loading-detail"></div></div>
+
+  <div id="start" class="screen hidden">
+    <div class="start-card">
+      <h2>FREIGHT FEST</h2>
+      <p id="start-room"></p>
+      <button id="btn-play" class="primary" type="button">CLICK TO PLAY</button>
+      <button id="btn-vr" class="vr" type="button">ENTER VR</button>
+      <p class="hint">WASD move | Shift sprint | Mouse look | E interact | Left click use item | Q / 1-9 switch tool | G drop | F armor ability | M mute | Esc menu</p>
+      <button id="btn-logout" class="link" type="button">Log out</button>
+    </div>
+  </div>
+
+  <div id="game"></div>
+  <div id="fade"></div>
+  <div id="conn-banner" class="hidden"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
