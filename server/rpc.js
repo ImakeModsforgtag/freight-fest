@@ -6,15 +6,27 @@ import * as store from './store.js';
 import * as hub from './hub.js';
 import { DISPLAY_RE, cleanDisplayName } from './auth.js';
 import { config } from './config.js';
-import { can, canActOn, rank, ASSIGNABLE_ROLES } from '../shared/roles.js';
-import { ITEM_MAP, SLOTS } from '../shared/catalog.js';
+import { can, canActOn, rank, ASSIGNABLE_ROLES, isOwner } from '../shared/roles.js';
+import { ITEM_MAP, ITEMS, SLOTS } from '../shared/catalog.js';
+import { cleanWeapon, WEAPON_PRESETS, WEAPON_EFFECTS } from '../shared/weapons.js';
 import { EVENT_TYPES } from './game/events.js';
 import { FREDRICK_SPOTS, GARY_REVENGE_SPOTS } from '../shared/world.js';
-import { isMuted } from './game/room.js';
+import { isMuted, markMod } from './game/room.js';
 import { localMinutes } from './game/fredrick.js';
 
 const UserError = store.UserError;
-const REPORT_CATEGORIES = ['glitches', 'mean', 'harassment', 'inappropriate'];
+const REPORT_CATEGORIES = ['glitches', 'mean', 'harassment', 'inappropriate', 'esp', 'invisibility'];
+
+// Mod Checker scoring: how much each kind of unusual behaviour counts.
+const MOD_WEIGHTS = { speed: 1, walls: 2, bounds: 1, hands: 0.25, teleport: 2, restricted: 3, denied: 4, spam: 0.5 };
+export function modVerdict(m = {}) {
+  const minutes = Math.max(1, (Date.now() - (m.since || Date.now())) / 60000);
+  let score = 0;
+  for (const [k, w] of Object.entries(MOD_WEIGHTS)) score += (m[k] || 0) * w;
+  const perTen = (score / minutes) * 10;
+  const verdict = score < 6 || perTen < 4 ? 'CLEAN' : perTen < 15 ? 'SUSPICIOUS' : 'LIKELY MODDED';
+  return { score: Math.round(score), perTen: Math.round(perTen * 10) / 10, verdict };
+}
 
 const int = (v, min, max, name = 'value') => {
   const n = Number(v);
@@ -50,6 +62,11 @@ export function attachRpc(socket, o, manager) {
     if (!row) throw new UserError('Player not found.');
     const role = await store.getRole(tid);
     return { id: tid, row, role, online: hub.online.get(tid) };
+  };
+  // Owner only: player ID 0 with the OWNER role (both come from the database), in a room.
+  const owner = () => {
+    if (!isOwner(o.id, o.role)) throw new UserError('Not authorized.');
+    return requireRoom();
   };
   const guardTarget = (t) => {
     if (t.id === o.id) throw new UserError('You cannot do that to yourself.');
@@ -574,14 +591,142 @@ export function attachRpc(socket, o, manager) {
         return { settings: manager.settings };
       },
     },
+
+    // ---------- OWNER mod menu (ID 0 only) ----------
+    'owner:state': {
+      perm: 'ownerMenu',
+      fn: async () => {
+        const p = owner(), r = room();
+        const saved = await q('SELECT id, name, spec FROM owner_weapons WHERE player_id = $1 ORDER BY created_at', [o.id]);
+        return {
+          me: { gorilla: p.gorilla, hideName: p.hideName, shape: p.shape, weapon: p.ownerWeapon, effect: p.weaponEffect },
+          gary: r.gary.status(), fredrick: r.fredrick.status(),
+          players: [...r.players.values()].filter((x) => !x.away).map((x) => ({ id: x.id, name: x.name, lv: x.lv })),
+          weapons: saved.rows.map((w) => ({ id: 'saved:' + w.id, name: w.name, ...w.spec })), presets: WEAPON_PRESETS, effects: WEAPON_EFFECTS,
+        };
+      },
+    },
+    'owner:gorilla': {
+      perm: 'ownerMenu', cost: 1,
+      fn: (a) => { const p = owner(); p.gorilla = !!a.on; if (!p.gorilla) p.fy = 0; return { gorilla: p.gorilla }; },
+    },
+    'owner:modcheck': {
+      perm: 'ownerMenu', cost: 2,
+      fn: () => {
+        owner();
+        const rows = [...hub.online.values()].filter((x) => x.socket?.connected).map((x) => {
+          const m = x.mod || {};
+          return { id: x.id, name: x.displayName, room: x.roomCode, here: x.roomCode === o.roomCode, counts: Object.fromEntries(Object.keys(MOD_WEIGHTS).map((k) => [k, m[k] || 0])), ...modVerdict(m) };
+        });
+        rows.sort((a, b) => b.score - a.score);
+        return { rows: rows.slice(0, 40) };
+      },
+    },
+    'owner:esp': {
+      perm: 'ownerMenu', cost: 2,
+      fn: async () => {
+        const r = room(); owner();
+        const ids = [...r.players.keys()];
+        const res = await q(`SELECT target_id AS id, count(*) FILTER (WHERE category = 'esp')::int AS esp, count(*) FILTER (WHERE category = 'invisibility')::int AS invis
+                               FROM reports WHERE target_id = ANY($1::int[]) AND category IN ('esp','invisibility') GROUP BY target_id`, [ids]);
+        const counts = Object.fromEntries(res.rows.map((x) => [x.id, { esp: x.esp, invis: x.invis }]));
+        return { players: ids.map((id) => ({ id, esp: counts[id]?.esp || 0, invis: counts[id]?.invis || 0 })) };
+      },
+    },
+    'owner:hideName': {
+      perm: 'ownerMenu', cost: 2,
+      fn: (a) => { const p = owner(); p.hideName = !!a.on; manager.playerChanged(o.id); return { hideName: p.hideName }; },
+    },
+    'owner:unlockAll': {
+      perm: 'ownerMenu', cost: 5,
+      fn: async () => {
+        owner();
+        let n = 0;
+        for (const it of ITEMS) if (await store.grantItem(o.id, it.id, 'owner')) n++;
+        await store.logStaff(o.id, 'owner_unlock_all', null, { granted: n });
+        await store.pushProfile(o.id);
+        return { granted: n, message: n ? `Unlocked ${n} cosmetics.` : 'You already own every cosmetic.' };
+      },
+    },
+    'owner:monster': {
+      perm: 'ownerMenu', cost: 1,
+      fn: (a) => {
+        const p = owner();
+        return room().ownerMonster(p, { monster: str(a.monster, 10), action: str(a.action, 10), on: !!a.on, targetId: a.targetId == null ? null : int(a.targetId, 0, 2 ** 31 - 1, 'player id') });
+      },
+    },
+    'owner:weapon:save': {
+      perm: 'ownerMenu', cost: 3,
+      fn: async (a) => {
+        owner();
+        const spec = cleanWeapon(a.spec);
+        if (!spec) throw new UserError('That weapon is missing parts.');
+        const n = await q('SELECT count(*)::int AS n FROM owner_weapons WHERE player_id = $1', [o.id]);
+        if (n.rows[0].n >= 8) throw new UserError('Your armory is full (8). Delete one first.');
+        const r = await q('INSERT INTO owner_weapons (player_id, name, spec) VALUES ($1,$2,$3) RETURNING id', [o.id, spec.name, { kind: spec.kind, size: spec.size, color: spec.color, glow: spec.glow }]);
+        return { id: 'saved:' + r.rows[0].id, weapon: spec };
+      },
+    },
+    'owner:weapon:delete': {
+      perm: 'ownerMenu', cost: 2,
+      fn: async (a) => {
+        owner();
+        const id = Number(String(a.id || '').replace('saved:', ''));
+        if (!Number.isInteger(id)) throw new UserError('Unknown weapon.');
+        await q('DELETE FROM owner_weapons WHERE id = $1 AND player_id = $2', [id, o.id]);
+        return {};
+      },
+    },
+    'owner:weapon:equip': {
+      perm: 'ownerMenu', cost: 1,
+      fn: async (a) => {
+        const p = owner();
+        let spec = null;
+        const id = str(a.id, 40);
+        if (!id) spec = null;
+        else if (id.startsWith('preset:')) spec = cleanWeapon(WEAPON_PRESETS.find((w) => w.id === id));
+        else if (id.startsWith('saved:')) {
+          const r = await q('SELECT name, spec FROM owner_weapons WHERE id = $1 AND player_id = $2', [Number(id.slice(6)) || 0, o.id]);
+          if (r.rows[0]) spec = cleanWeapon({ ...r.rows[0].spec, name: r.rows[0].name });
+        } else if (id === 'custom') spec = cleanWeapon(a.spec);
+        if (id && !spec) throw new UserError('Unknown weapon.');
+        p.ownerWeapon = spec;
+        room().emit('player:update', room().publicPlayer(p));
+        return { weapon: spec };
+      },
+    },
+    'owner:weapon:effect': {
+      perm: 'ownerMenu', cost: 1,
+      fn: (a) => { const p = owner(); const e = str(a.effect, 12); if (!WEAPON_EFFECTS[e]) throw new UserError('Unknown effect.'); p.weaponEffect = e; return { effect: e }; },
+    },
+    'owner:hit': {
+      perm: 'ownerMenu', cost: 0.25,
+      fn: (a) => {
+        const p = owner();
+        return room().ownerHit(p, { targetId: a.targetId ?? null, monster: str(a.monster, 10) || null, to: Array.isArray(a.to) ? a.to.slice(0, 3).map(Number) : null });
+      },
+    },
+    'owner:shape': {
+      perm: 'ownerMenu', cost: 2,
+      fn: (a) => {
+        const p = owner();
+        const shape = a.shape ? str(a.shape, 10) : null;
+        room().ownerShape(p, shape);
+        if (shape) store.logStaff(o.id, 'owner_shapeshift', null, { room: room().code, shape });
+        return { shape: p.shape };
+      },
+    },
+    'owner:claw': { perm: 'ownerMenu', cost: 0.25, fn: (a) => room().ownerClaw(owner(), a.targetId) },
+    'owner:tp': { perm: 'ownerMenu', cost: 0.5, fn: (a) => room().ownerTp(owner(), Number(a.x), Number(a.z)) },
   };
 
   socket.on('rpc', async (method, args, ack) => {
     if (typeof ack !== 'function') return;
     const def = typeof method === 'string' ? R[method] : null;
     if (!def) return ack({ ok: false, error: 'Unknown action.' });
-    if (!bucket.take(def.cost ?? 1)) return ack({ ok: false, error: 'Slow down a little.' });
+    if (!bucket.take(def.cost ?? 1)) { markMod(o, 'spam'); return ack({ ok: false, error: 'Slow down a little.' }); }
     if (def.perm && !can(o.role, def.perm)) {
+      markMod(o, 'denied');
       store.logActivity('denied', o.id, o.roomCode, { method });
       return ack({ ok: false, error: 'Not authorized.' });
     }
@@ -599,7 +744,7 @@ export function attachRpc(socket, o, manager) {
   // High-frequency pose updates (fire-and-forget, separately rate limited).
   const poseBucket = new Bucket(40, 30);
   socket.on('pose', (d) => {
-    if (!poseBucket.take()) return;
+    if (!poseBucket.take()) { markMod(o, 'spam'); return; }
     const p = me();
     if (p) room().handlePose(p, d);
   });

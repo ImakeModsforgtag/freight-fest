@@ -127,9 +127,7 @@ export function makeBody() {
   for (const s of [-1, 1]) {
     const sh = add(new THREE.SphereGeometry(0.072, 12, 9), 'sleeve', group, s * 0.185, 1.39, 0.005);
     sh.scale.set(1, 0.85, 0.95);
-    // short upper-arm sleeves so the shoulders don't end in a sharp edge
-    const arm = add(new THREE.CapsuleGeometry(0.058, 0.2, 4, 10), 'sleeve', group, s * 0.215, 1.24, 0.01);
-    arm.rotation.z = s * 0.1;
+    // no arms: players are a body plus floating hands (rounded shoulders only)
   }
   // pelvis
   const pelvisGeo = lathe([[0.0, 0.76], [0.13, 0.765], [0.158, 0.8], [0.163, 0.87], [0.155, 0.93], [0.0, 0.93]], 20);

@@ -39,6 +39,14 @@ A browser based VR multiplayer horror game. Desktop browsers and Meta Quest 3 (W
 
 **Staff system:** OWNER (gold), ADMIN (red), MODERATOR (blue), STAFF (green). Staff panel with currency, monster spawning at chosen locations, events, player search, roles, kick, mute, ban, announcements, active rooms, restarts, reports, staff logs and activity logs. Staff Kick Hammer (black with glowing green energy, kicks whoever it hits, never its owner, every kick logged). Staff uniform with a floating label that always shows the real server role.
 
+**Owner secret room (Player ID 0 only):** a hidden panel in the Staff Room's back wall, next to a face scanner. Scanning runs a "face lookup" on the server; only ID 0 with the OWNER role gets ACCESS GRANTED and the panel slides open. Anyone else gets ACCESS DENIED (logged), and anyone who slips through is thrown back out. Inside: matrix wall screens, server racks, specimen tubes with tiny Fredrick and Gary, and the OWNER console. The console unlocks the **OWNER mod menu** (a thin rounded panel with green binary rain falling behind it; press **O** on desktop or click the **right thumbstick** in VR to open it anywhere afterwards):
+- **PLAYER:** Gorilla Movement (Gorilla Tag style hand locomotion in VR, jumps and double jumps on desktop), Mod Checker (server counts speeding, walking through walls, forbidden rooms, denied actions and spam for every online player), ESP (see everyone through walls, redder the more ESP and Invisibility reports they have).
+- **SETTINGS:** Audio levels, Mute (your mic, other voices, game sound), Name (change it or hide it as "???"), Cosmetics (unlock every item), Jumpscare on/off.
+- **MONSTER CONTROL:** for Gary or Fredrick: Target (Player), Freeze, Blind (cannot see players), RUN (faster and opens doors), Switch (trade places with a player).
+- **CUSTOM WEAPONS:** Build Weapons (sword, katana, axe, war hammer, scythe, pistol, rifle, plasma blaster; size, color, glow, name; armory of 8), Choose Weapon (yours plus 4 presets), Weapon Effect (Knockback, Freeze, Banish, Confetti). Any weapon stuns monsters.
+- **SHAPESHIFTER:** become Fredrick (taller, deep voice while everyone else sounds tiny, kill with your claws) or Gary (claws plus a TP gun). The real monster steps aside while you wear its shape.
+Every OWNER action is re-checked on the server (ID 0 and the OWNER role from the database), validated (range, line of sight, cooldowns) and written to the staff log.
+
 **Security:** the server decides everything important. Clients cannot give themselves coins, XP, roles, items or IDs, cannot spawn monsters, cannot kick, cannot open the vault, cannot walk through walls or closed doors (movement is validated against the same map the client uses), and every request is permission checked, validated and rate limited. Passwords are hashed with bcrypt. Logins use secure httpOnly session cookies stored in PostgreSQL.
 
 ---
@@ -140,6 +148,8 @@ Every time the server starts it runs `server/migrations/*.sql` in order, each ex
 | Armor ability | F | B button |
 | Menu | Esc | X or Y button |
 | Mute mic | M | Click left stick |
+| OWNER menu (ID 0, after the console) | O | Click right stick (point with the right controller, trigger to press) |
+| OWNER powers | Left click: weapon or claws, Right click: Gary's TP gun, Space: Gorilla jump | Swing a hand: blade or claws, Right trigger: gun or TP gun, push floors and walls: Gorilla Movement |
 
 Comfort options (Menu → Settings): smooth or teleport locomotion, snap or smooth turning, snap angle, turn speed, movement speed, comfort vignette, subtitles, brightness, graphics quality (Low is the Quest default).
 
@@ -173,7 +183,7 @@ Notes: your local database is separate from the Render one (the first local acco
 ## Tests
 
 ```
-npm test                         # unit tests: Fredrick's schedule, map geometry, permissions, level math
+npm test                         # unit tests: Fredrick's schedule, map geometry, permissions, level math, Owner room, monster controls, pathfinding, weapons
 npm run build                    # syntax check of every module (also runs on Render during the build)
 ```
 
@@ -226,6 +236,7 @@ server/
   migrations/001_init.sql  full schema (players, staff_roles, items, inventory, purchases,
                          coin_transactions, friendships, reports, achievements, discoveries,
                          daily_progress, stats, staff_logs, activity_logs, game_settings, sessions)
+  migrations/002_owner.sql ESP and Invisibility report categories, the Owner's saved weapons
   auth.js                register / login / logout (bcrypt, rate limited)
   store.js               coins, XP, levels, items, achievements, daily challenges, logs
   rpc.js                 every client request with permission checks, validation, rate limits
@@ -233,6 +244,8 @@ server/
   game/room.js           movement validation, doors, interactions, tools, abilities, objects
   game/gary.js, fredrick.js, watcher.js, events.js   server-authoritative monsters + events
 shared/                  map layout, items, roles, achievements, lore (used by server and client)
+  nav.js                 grid pathfinding (monsters with RUN walk through the house and open doors)
+  weapons.js             Owner custom weapon parts, presets and validation
 public/                  the game client (Three.js, WebXR, UI, audio, voice chat)
   js/hands.js            realistic VR hands, finger posing
   js/body.js             the human body used by avatars and mannequins
@@ -240,6 +253,10 @@ public/                  the game client (Three.js, WebXR, UI, audio, voice chat
   js/accessories.js      hats, masks, back items, gloves, auras, pets
   js/trails.js           trail effects
   js/fredrick.js         Fredrick's sculpted model and animation
+  js/owner.js            Owner powers on the client (Gorilla Movement, ESP, weapons, shapeshifter)
+  js/modmenu.js          the OWNER mod menu; js/matrix.js the falling binary rain
+  js/weapons3d.js        custom weapon, claw and TP gun models
+  js/world/ownerprops.js the secret room: face scanner, console, matrix walls, specimen tubes
   models/hands/          hand meshes (MIT)
 scripts/                 build check, local runner, manual migrate
 test/                    unit and integration tests
@@ -255,4 +272,5 @@ test/                    unit and integration tests
 - **Bunker specimen vault: 2187.** Specimen numbers, koala first (G-21 Gary, F-87 Fredrick), from the control room files and research files.
 - **Secret room:** pull the odd red book on the bookshelf in the library. The lever inside opens it again.
 - **Locked cabinet:** needs the rusty key collectible from the shed.
+- **Owner room:** the face scanner on the Staff Room's back wall (left of the hidden panel). Only Player ID 0 gets in.
 </details>

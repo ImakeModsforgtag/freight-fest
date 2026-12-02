@@ -417,6 +417,8 @@ async function phase1() {
   const nmBad = await C.rpc('profile:setName', { name: '<script>' });
   check('Invalid display name rejected', !nmBad.ok);
 
+  await ownerTests(A, B2, C);
+
   // ---------- rate limit ----------
   let limited = false;
   for (let i = 0; i < 60; i++) {
@@ -428,6 +430,186 @@ async function phase1() {
   const fs = await import('node:fs');
   fs.writeFileSync('/tmp/ff-phase1.json', JSON.stringify({ bobCoins: B2.profile.coins, aliceXp: A.profile.xp, bobXp: B2.profile.xp }));
   A.close(); B2.close(); C.close();
+}
+
+
+// ---------- Owner annex, face scanner and OWNER mod menu ----------
+const meIn = (cl, id) => cl.snap?.p.find((x) => x[0] === id);
+async function openStaffDoor(cl) {
+  if (!cl.doors.staff) { await cl.rpc('interact', { id: 'staff_keypad' }); await sleep(250); }
+}
+async function ownerTests(A, B, C) {
+  const lv = await A.rpc('room:leave');
+  const code = A.room.code;
+  const bj = await B.rpc('room:join', { code });
+  const cj = await C.rpc('room:join', { code });
+  check('Owner test room: Bob (STAFF) and Carol (PLAYER) join the Owner', lv.ok && bj.ok && cj.ok);
+  await sleep(300);
+
+  // Non-owners are refused by the server no matter what they send.
+  const denied = [];
+  for (const [cl, m, a] of [[C, 'owner:state', {}], [B, 'owner:shape', { shape: 'fredrick' }], [C, 'owner:monster', { monster: 'gary', action: 'freeze', on: true }],
+    [B, 'owner:unlockAll', {}], [C, 'owner:claw', { targetId: 0 }], [B, 'owner:tp', { x: 0, z: 0 }], [C, 'owner:weapon:equip', { id: 'preset:neon_katana' }], [B, 'owner:modcheck', {}]]) {
+    const r = await cl.rpc(m, a);
+    denied.push(!r.ok && /not authorized/i.test(r.error));
+  }
+  check('Every owner:* action is refused for STAFF and PLAYER accounts', denied.every(Boolean), denied.join(','));
+
+  // Walk Owner and Bob into the staff room, next to the face scanner.
+  await A.walk([[0, -1], [0, 4], [-6.5, 7]]);
+  await openStaffDoor(A);
+  await A.walk([[-9.5, 7], [-10.5, 8.5]]);
+  await B.walk([[0, -1], [0, 4], [-6.5, 7]]);
+  await openStaffDoor(B);
+  await B.walk([[-9.5, 7], [-11.3, 10.9]]);
+  check('The Owner panel has no click-to-open door interactable', !(await B.rpc('interact', { id: 'door:owner' })).ok);
+  const bs = await B.rpc('interact', { id: 'owner_scanner' });
+  const bfx = await B.waitFor('fx', (d) => d.type === 'face_scan');
+  await sleep(3000);
+  check('Face scanner identifies Bob (ID 1) and denies him', bs.ok && bfx && bfx.id === 1 && bfx.ok === false && !B.doors.owner, JSON.stringify(bfx));
+  const bnote = B.events.find((e) => e.ev === 'notify' && /ACCESS DENIED/.test(e.data.text));
+  check('Denied scan tells the player ACCESS DENIED', !!bnote);
+  await B.walk([[-9.6, 10.4]]);
+  await A.walk([[-11.3, 10.9]]);
+  const as = await A.rpc('interact', { id: 'owner_scanner' });
+  const afx = await A.waitFor('fx', (d) => d.type === 'face_scan' && d.id === 0);
+  const opened = await A.waitFor('door', (d) => d.id === 'owner' && d.open, 4000);
+  check('Face scanner finds ID 0 and opens the secret panel', as.ok && afx?.ok === true && afx.role === 'OWNER' && !!opened, JSON.stringify(afx));
+
+  // Bob tries to follow the Owner through the open panel: thrown back out.
+  B.events = [];
+  const t0 = Date.now();
+  let ej = null;
+  for (let i = 0; i < 40 && !ej; i++) {
+    B.pos.x = -10; B.pos.z += 0.2; B.pose();
+    await sleep(70);
+    ej = B.events.find((e) => e.ev === 'teleport' && e.t >= t0)?.data || null;
+  }
+  await sleep(200);
+  check('Non-owner who slips through the open panel is ejected', !!ej && ej.z < 12, JSON.stringify(ej));
+  await A.walk([[-10, 11.6], [-10, 13.4], [-10.5, 14.9]]);
+  const inside = meIn(B, 0);
+  check('Owner stands inside the secret room', inside && inside[4] > 12.5, inside && inside[4]);
+  const con = await A.rpc('interact', { id: 'owner_console' });
+  check('Owner console opens the OWNER mod menu', con.ok && con.ui === 'ownermenu');
+  const st = await A.rpc('owner:state');
+  check('owner:state returns monsters, players and weapon presets', st.ok && st.gary && st.fredrick && st.presets.length === 4 && st.players.length === 3);
+
+  // PLAYER tab
+  const g1 = await A.rpc('owner:gorilla', { on: true });
+  A.pose({ fy: 1.4 });
+  await sleep(300);
+  const gs = meIn(B, 0);
+  check('Gorilla Movement lets the Owner leave the floor (fy synced)', g1.ok && gs && gs[10] === 1.4 && (gs[7] & 512), JSON.stringify(gs));
+  await A.rpc('owner:gorilla', { on: false });
+  A.pose({ fy: 1.4 });
+  await sleep(300);
+  check('Without Gorilla Movement height is ignored', meIn(B, 0)?.[10] === 0);
+  const rep1 = await C.rpc('report:submit', { targetId: 1, category: 'esp', explanation: 'sees through walls' });
+  const rep2 = await A.rpc('report:submit', { targetId: 1, category: 'invisibility', explanation: '' });
+  const esp = await A.rpc('owner:esp');
+  const bob = esp.players?.find((x) => x.id === 1);
+  check('New ESP and Invisibility report categories are accepted', rep1.ok && rep2.ok, rep1.error || rep2.error);
+  check('ESP counts ESP and Invisibility reports per player', bob && bob.esp === 1 && bob.invis === 1, JSON.stringify(bob));
+  const mc = await A.rpc('owner:modcheck');
+  const carol = mc.rows?.find((x) => x.id === 2), bobRow = mc.rows?.find((x) => x.id === 1);
+  check('Mod Checker counts denied owner actions', carol && carol.counts.denied >= 4 && bobRow.counts.denied >= 4, JSON.stringify(carol));
+  check('Mod Checker counts walking into a forbidden room', bobRow && bobRow.counts.restricted >= 1, JSON.stringify(bobRow?.counts));
+
+  // SETTINGS tab
+  const hn = await A.rpc('owner:hideName', { on: true });
+  const upd = await B.waitFor('player:update', (d) => d.id === 0 && d.name === '???', 2000);
+  check('Hide Name shows "???" to everyone else', hn.ok && !!upd);
+  await A.rpc('owner:hideName', { on: false });
+  const ua = await A.rpc('owner:unlockAll');
+  await sleep(500);
+  const { ITEMS } = await import('../shared/catalog.js');
+  check('Unlock All Cosmetics grants every item', ua.ok && ITEMS.every((it) => A.profile.inventory.includes(it.id)), `${ua.granted} granted`);
+
+  // CUSTOM WEAPONS tab
+  const bad = await A.rpc('owner:weapon:save', { spec: { kind: 'nuke' } });
+  const sv = await A.rpc('owner:weapon:save', { spec: { kind: 'katana', size: 'L', color: 0x1a1a1e, glow: 0x30ff70, name: 'Goat Buster' } });
+  const eq = await A.rpc('owner:weapon:equip', { id: sv.id });
+  const wupd = await B.waitFor('player:update', (d) => d.id === 0 && d.weapon?.name === 'Goat Buster', 2000);
+  check('Build Weapons: invalid parts rejected, a custom katana is saved and equipped', !bad.ok && sv.ok && eq.ok && eq.weapon.kind === 'katana', bad.error);
+  check('Other players see the Owner holding the custom weapon', !!wupd);
+  const listed = await A.rpc('owner:state');
+  check('Choose Weapon lists the saved weapon', listed.weapons.some((w) => w.id === sv.id && w.name === 'Goat Buster'));
+  await A.rpc('owner:weapon:effect', { effect: 'freeze' });
+  // step out to the staff room and hit Bob
+  await A.rpc('interact', { id: 'owner_exit' });
+  await sleep(300);
+  await A.walk([[-10, 13.4], [-10, 11.4], [-10.2, 9.6]]);
+  await B.walk([[-10.2, 8.2]]);
+  A.lookAt(B.pos.x, B.pos.z);
+  await sleep(250);
+  const h1 = await A.rpc('owner:hit', { targetId: 1 });
+  const hfx = await B.waitFor('fx', (d) => d.type === 'weapon_hit' && d.target === 1, 1500);
+  check('Weapon hit with FREEZE effect lands on Bob', h1.ok && h1.hit && hfx?.effect === 'freeze', JSON.stringify(h1));
+  B.events = [];
+  const bx = B.pos.x;
+  B.pos.x += 0.4; B.pose();
+  const corr = await B.waitFor('correct', () => true, 1500);
+  check('A frozen player cannot move', !!corr && Math.abs(corr.x - bx) < 0.05, JSON.stringify(corr));
+  if (corr) B.pos.x = corr.x;
+  await sleep(2600);
+  await A.rpc('owner:weapon:effect', { effect: 'knockback' });
+  const bBefore = { ...B.pos };
+  A.lookAt(B.pos.x, B.pos.z);
+  await sleep(300);
+  const h2 = await A.rpc('owner:hit', { targetId: 1 });
+  const kb = await B.waitFor('teleport', (d) => d.reason === 'knockback', 1500);
+  check('KNOCKBACK effect shoves Bob away from the Owner', h2.ok && h2.hit && !!kb && Math.hypot(kb.x - A.pos.x, kb.z - A.pos.z) > Math.hypot(bBefore.x - A.pos.x, bBefore.z - A.pos.z) + 1, JSON.stringify(kb));
+  const far = await A.rpc('owner:hit', { targetId: 2 });
+  check('Weapons cannot hit someone out of range', far.ok && !far.hit);
+  await A.rpc('owner:weapon:equip', { id: null });
+
+  // MONSTER CONTROL tab
+  const fz = await A.rpc('owner:monster', { monster: 'gary', action: 'freeze', on: true });
+  await sleep(250);
+  check('Freeze Gary', fz.ok && fz.gary.ctl.freeze && B.snap.g.fz === 1);
+  await A.rpc('owner:monster', { monster: 'gary', action: 'freeze', on: false });
+  const run = await A.rpc('owner:monster', { monster: 'fredrick', action: 'run', on: true });
+  const tg = await A.rpc('owner:monster', { monster: 'fredrick', action: 'target', on: true, targetId: 2 });
+  await sleep(400);
+  check('Target (Player): Fredrick wakes up and hunts Carol', run.ok && tg.ok && tg.fredrick.ctl.target === 2 && B.snap.f.st !== 'sleeping', JSON.stringify(tg.fredrick));
+  const cl = await A.rpc('owner:monster', { monster: 'fredrick', action: 'target', on: true, targetId: null });
+  await A.rpc('owner:monster', { monster: 'fredrick', action: 'run', on: false });
+  check('Target can be cleared', cl.ok && cl.fredrick.ctl.target === null);
+  C.events = [];
+  const sw = await A.rpc('owner:monster', { monster: 'gary', action: 'switch', on: true, targetId: 2 });
+  const ctp = await C.waitFor('teleport', (d) => d.reason === 'switch', 2000);
+  check('Switch: Carol trades places with Gary', sw.ok && !!ctp && ctp.lv === 'basement' && sw.gary.level === 'surface', JSON.stringify(ctp));
+  await A.rpc('staff:monster', { monster: 'gary', action: 'reset' });
+
+  // SHAPESHIFTER tab
+  const sf = await A.rpc('owner:shape', { shape: 'fredrick' });
+  A.pose({ hh: 2.25 });
+  await sleep(350);
+  const sA = meIn(B, 0);
+  check('Shapeshift into Fredrick: flag synced and the real Fredrick steps aside', sf.ok && sA && (sA[7] & 128) && B.snap.f.st === 'possessed', JSON.stringify(sA));
+  check('Fredrick shape is taller', sA && sA[3] > 2.1, sA && sA[3]);
+  B.events = [];
+  A.lookAt(B.pos.x, B.pos.z);
+  await B.walk([[A.pos.x + 1.2, A.pos.z]]);
+  const claw = await A.rpc('owner:claw', { targetId: 1 });
+  const bc = await B.waitFor('caught', (d) => d.id === 1, 1500);
+  check('Fredrick claws kill a player (jumpscare + respawn)', claw.ok && claw.hit && bc?.monster === 'owner_fredrick', JSON.stringify(bc));
+  const sg = await A.rpc('owner:shape', { shape: 'gary' });
+  await sleep(300);
+  const sG = meIn(C, 0) || meIn(B, 0);
+  check('Shapeshift into Gary: flag synced and the real Gary is hidden', sg.ok && sG && (sG[7] & 256) && !(sG[7] & 128) && B.snap.g.s === 0 && B.snap.f.st !== 'possessed', JSON.stringify(sG));
+  A.events = [];
+  const want = { x: A.pos.x, z: A.pos.z - 3 };
+  const tp = await A.rpc('owner:tp', want);
+  const atp = await A.waitFor('teleport', (d) => d.reason === 'tp_gun', 1500);
+  check('Gary TP gun teleports the Owner to a visible spot', tp.ok && !!atp && Math.abs(atp.z - want.z) < 0.01 && Math.abs(atp.x - want.x) < 0.01, JSON.stringify(atp));
+  await sleep(1000);
+  const tpWall = await A.rpc('owner:tp', { x: -16, z: A.pos.z - 2 });
+  check('TP gun cannot shoot through walls', !tpWall.ok, tpWall.error);
+  const sb = await A.rpc('owner:shape', { shape: null });
+  await sleep(300);
+  check('Change back restores normal Owner and monsters', sb.ok && !(meIn(B, 0)[7] & 384) && B.snap.g.s === 1);
 }
 
 async function phase2() {

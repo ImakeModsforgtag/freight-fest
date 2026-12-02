@@ -31,7 +31,7 @@ export class AudioSystem {
 
   applyVolumes() {
     this.listener.setMasterVolume(settings.master);
-    for (const l of Object.values(this.loops)) if (l.sound) l.sound.setVolume(l.base * (l.cat === 'music' ? settings.music : settings.sfx));
+    for (const l of Object.values(this.loops)) if (l.sound) l.sound.setVolume(l.base * (settings.muteGame ? 0 : l.cat === 'music' ? settings.music : settings.sfx));
   }
 
   gen(name) {
@@ -141,7 +141,7 @@ export class AudioSystem {
   // Play a sound. pos: THREE.Vector3 for positional audio (or an Object3D to follow).
   play(name, { pos = null, follow = null, volume = 1, rate = 1, refDistance = 3, cat = 'sfx', subtitle = true } = {}) {
     if (this.ctx.state !== 'running') return null;
-    const vol = volume * (cat === 'music' ? settings.music : settings.sfx);
+    const vol = volume * (settings.muteGame ? 0 : cat === 'music' ? settings.music : settings.sfx);
     let snd;
     if (pos || follow) {
       snd = new THREE.PositionalAudio(this.listener);
@@ -176,7 +176,7 @@ export class AudioSystem {
     } else snd = new THREE.Audio(this.listener);
     snd.setBuffer(this.buffer(name));
     snd.setLoop(true);
-    snd.setVolume(volume * (cat === 'music' ? settings.music : settings.sfx));
+    snd.setVolume(volume * (settings.muteGame ? 0 : cat === 'music' ? settings.music : settings.sfx));
     snd.play();
     this.loops[key] = { sound: snd, base: volume, cat };
     return this.loops[key];
@@ -194,6 +194,6 @@ export class AudioSystem {
     const l = this.loops[key];
     if (!l) return;
     l.base = volume;
-    l.sound.setVolume(volume * (l.cat === 'music' ? settings.music : settings.sfx));
+    l.sound.setVolume(volume * (settings.muteGame ? 0 : l.cat === 'music' ? settings.music : settings.sfx));
   }
 }

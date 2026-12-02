@@ -580,7 +580,7 @@ export const PROP_BUILDERS = {
   neon_sign(b, p) {
     const w = p.small ? 1.1 : 2.6, h = w * 0.3125;
     b.box('wood_dark', w + 0.14, h + 0.1, 0.04, 0, p.y || 3.1, 0.03);
-    b.geo(new THREE.PlaneGeometry(w, h), neonMat(p.text, p.sub, p.small ? '#80fff0' : '#c890ff'), 0, p.y || 3.1, 0.06);
+    b.geo(new THREE.PlaneGeometry(w, h), neonMat(p.text, p.sub, p.color || (p.small ? '#80fff0' : '#c890ff')), 0, p.y || 3.1, 0.06);
   },
   ceiling_beams(b) {
     // exposed beams with buzzing fluorescent tubes, like the old station lobby

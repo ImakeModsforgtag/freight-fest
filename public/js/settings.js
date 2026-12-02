@@ -17,6 +17,9 @@ const DEFAULTS = {
   mouseSens: 1.0,
   voiceChat: false,
   brightness: 1.0,
+  jumpscare: true, // Owner menu: SETTINGS > Jumpscare
+  muteGame: false, // Owner menu: SETTINGS > Mute
+  muteVoices: false,
 };
 
 function load() {

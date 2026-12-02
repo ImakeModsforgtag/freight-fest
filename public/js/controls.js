@@ -28,6 +28,8 @@ export class Controls {
     this.headPos = new THREE.Vector3();
     this.lastHandPos = [new THREE.Vector3(), new THREE.Vector3()];
     this.handVel = [0, 0];
+    this.fy = 0; // height above the floor (Owner: Gorilla Movement)
+    this.lift = 0; // extra eye height (Owner: Fredrick shapeshift is taller)
 
     const canvas = eng.renderer.domElement;
     document.addEventListener('keydown', (e) => this.onKey(e, true));
@@ -42,13 +44,13 @@ export class Controls {
       if (this.game.ui.isOpen || !this.game.started) return;
       if (!this.locked) { this.lock(); return; }
       if (e.button === 0) this.game.useTool();
-      if (e.button === 2) this.game.dropHeld();
+      if (e.button === 2 && !this.game.owner?.onSecondary()) this.game.dropHeld();
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('wheel', (e) => { if (this.locked && !this.game.ui.isOpen) this.game.cycleTool(e.deltaY > 0 ? 1 : -1); }, { passive: true });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
-      if (!this.locked && this.game.started && !this.game.ui.isOpen && !eng.renderer.xr.isPresenting) this.game.openMenu();
+      if (!this.locked && this.game.started && !this.game.ui.isOpen && !this.game.owner?.menuOpen && !eng.renderer.xr.isPresenting) this.game.openMenu();
     });
 
     // ----- VR controllers + hands -----
@@ -138,6 +140,8 @@ export class Controls {
     if (e.code === 'KeyG') g.dropHeld();
     if (e.code === 'KeyF') g.useAbility();
     if (e.code === 'KeyM') g.toggleMic();
+    if (e.code === 'KeyO') g.owner?.toggleMenu();
+    if (e.code === 'Space') { e.preventDefault(); g.owner?.jump(); }
     if (e.code === 'Tab') { e.preventDefault(); g.openMenu('players'); }
     if (/^Digit[1-9]$/.test(e.code)) g.selectToolIndex(Number(e.code.slice(5)) - 1);
   }
@@ -265,17 +269,27 @@ export class Controls {
   // ---------- per-frame ----------
   update(dt) {
     const g = this.game;
+    this.applyHeight();
     if (this.vr) this.clampHands();
     if (!g.started || g.frozen) { this.moving = 0; return; }
-    if (this.vr) { this.updateVR(dt); this.clampHands(); } // again after the rig moved
+    if (this.vr) { this.updateVR(dt); this.applyHeight(); this.clampHands(); } // again after the rig moved
     else this.updateDesktop(dt);
     this.vignette.material.opacity = this.vr && settings.vignette ? Math.min(0.85, Math.max(this.moving, this.turning) * 0.85) : 0;
     this.vignette.visible = this.vignette.material.opacity > 0.01;
   }
 
+  // The rig sits on the floor, raised by Gorilla Movement (fy) and, in VR, by the Fredrick shape.
+  applyHeight() {
+    const L = LEVELS[this.game.lv];
+    if (!L) return;
+    if (!this.game.owner?.state.gorilla) this.fy = 0;
+    this.engine.rig.position.y = L.floor + this.fy + (this.vr ? this.lift : 0);
+  }
+
   updateDesktop(dt) {
     const g = this.game, eng = this.engine;
-    eng.camera.position.set(0, 1.6, 0);
+    const eye = 1.6 + this.lift;
+    eng.camera.position.set(0, eye, 0);
     eng.rig.rotation.y = this.yaw;
     eng.camera.rotation.set(this.pitch, 0, 0);
     if (g.ui.isOpen) { this.moving = 0; return; }
@@ -286,15 +300,19 @@ export class Controls {
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) fx += 1;
     const len = Math.hypot(fx, fz);
     const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    const speed = sprint ? 4.6 : settings.moveSpeed;
+    const gorilla = !!g.owner?.state.gorilla && g.owner.isOwner;
+    const speed = (sprint ? 4.6 : settings.moveSpeed) * (gorilla ? 1.6 : 1) * (this.lift > 0 ? 1.15 : 1);
+    let vx = 0, vz = 0;
     if (len > 0) {
       fx /= len; fz /= len;
       const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
       const wx = fx * c + fz * s, wz = -fx * s + fz * c;
-      this.moveBy(wx * speed * dt, wz * speed * dt);
-      this.bob += dt * speed * 2.2;
-      eng.camera.position.y = 1.6 + Math.sin(this.bob) * 0.035;
+      vx = wx * speed; vz = wz * speed;
+      this.moveBy(vx * dt, vz * dt);
+      if (this.fy <= 0) this.bob += dt * speed * 2.2;
+      eng.camera.position.y = eye + (this.fy <= 0 ? Math.sin(this.bob) * 0.035 : 0);
     }
+    if (gorilla) g.owner.gorillaDesktop(dt, vx, vz);
     this.moving = len > 0 ? 1 : 0;
   }
 
@@ -307,7 +325,7 @@ export class Controls {
     rig.position.x += nx - ox;
     rig.position.z += nz - oz;
     const moved = Math.hypot(nx - ox, nz - oz);
-    this.stepDist += moved;
+    if (this.fy <= 0) this.stepDist += moved;
     if (this.stepDist > 0.75) { this.stepDist = 0; this.game.footstep(); }
   }
 
@@ -345,6 +363,16 @@ export class Controls {
       const p = this.handPos(c);
       this.handVel[c.i] = p.distanceTo(this.lastHandPos[c.i]) / Math.max(dt, 1e-3);
       this.lastHandPos[c.i].copy(p);
+    }
+
+    // OWNER menu: right thumbstick click toggles it; the right ray + trigger works its buttons
+    if (edge(right, 3)) g.owner?.toggleMenu();
+    if (g.owner?.menuOpen && right && !g.ui.isOpen) {
+      const hit = g.owner.menuRayHit(right.ray);
+      if (hit) {
+        right.line.visible = true;
+        g.owner.vrPointer(right, edge(right, 0));
+      } else right.line.scale.z = 3;
     }
 
     // UI pointer
@@ -401,6 +429,9 @@ export class Controls {
       this.moveBy((d.x * -ly + r.x * lx) * 1.2 * dt, (d.z * -ly + r.z * lx) * 1.2 * dt);
     }
 
+    // Owner: Gorilla Movement (push off the floor and walls with your hands)
+    if (g.owner?.state.gorilla && g.owner.isOwner) g.owner.gorillaVR(dt, [left, right]);
+
     // keep the head out of walls when walking around the play space physically
     const head = this.getHead(new THREE.Vector3());
     const [cx, cz] = this.collide(head.x, head.z, 0.22);
@@ -420,6 +451,10 @@ export class Controls {
     if (edge(left, 3)) g.toggleMic();
     // physical hammer swing
     if (right && this.handVel[right.i] > 2.6) g.vrSwing(right);
+    // Owner: claws (either hand) and melee weapons (right hand)
+    if (g.owner?.isOwner && (g.owner.state.shape || g.owner.state.weapon)) {
+      for (const c of [left, right]) if (c && this.handVel[c.i] > 2.3) g.owner.onSwing(c);
+    }
   }
 
   aimTeleport(c) {

@@ -26,7 +26,11 @@ export const WALLS = [
   W('surface', [-8, -12], [8, -12], ['siding', 'wp_green'], [door(0, 1.4, 'front'), win(5.5, 1.6)]),
   W('surface', [8, -12], [20, -12], ['siding', 'shop_brick'], [win(14, 1.6)]),
   W('surface', [-20, 12], [-13, 12], ['metal', 'siding']),
-  W('surface', [-13, 12], [-8, 12], ['metal', 'siding']),
+  W('surface', [-13, 12], [-8, 12], ['metal', 'owner_wall'], [door(-10.0, 1.2, 'owner')]),
+  // the Owner's secret annex behind the staff room (looks like a concrete utility box from outside)
+  W('surface', [-13, 16.5], [-8, 16.5], ['owner_wall', 'concrete']),
+  W('surface', [-13, 12], [-13, 16.5], ['concrete', 'owner_wall']),
+  W('surface', [-8, 12], [-8, 16.5], ['owner_wall', 'concrete']),
   W('surface', [-8, 12], [8, 12], ['wp_green', 'siding'], [win(-5, 1.4), door(0, 1.4, 'backyard'), win(5, 1.4)]),
   W('surface', [8, 12], [20, 12], ['wp_kids', 'siding'], [win(14, 1.6)]),
   W('surface', [-20, -12], [-20, -2], ['siding', 'wp_red'], [win(-7, 1.6)]),
@@ -92,6 +96,8 @@ export const DOOR_META = {
   shed: { type: 'normal', label: 'Shed Door', style: 'planks' },
   bunker: { type: 'portal', label: 'Heavy Metal Door', style: 'bunker', to: 'bunker_arrive' },
   bunkerVault: { type: 'code', label: 'Specimen Vault Door', style: 'bunker' },
+  // only opens after the face scanner verifies player ID 0
+  owner: { type: 'scan', role: 'OWNER', autoClose: 8, label: 'Wall Panel', style: 'owner' },
 };
 
 export function wallLength(w) {
@@ -236,6 +242,7 @@ export const ZONES = [
   { id: 'shop', lv: 'surface', name: 'Shop', x0: 8, x1: 20, z0: -12, z1: 0 },
   { id: 'playroom', lv: 'surface', name: 'Playroom', x0: 8, x1: 20, z0: 0, z1: 12 },
   { id: 'shed', lv: 'surface', name: 'Old Shed', x0: 16, x1: 24, z0: 52, z1: 60 },
+  { id: 'owner_room', lv: 'surface', name: '???', x0: -13, x1: -8, z0: 12, z1: 16.5, restrict: 'OWNER' },
   { id: 'backyard', lv: 'surface', name: 'Backyard', x0: -40, x1: 40, z0: 12, z1: 80, outdoor: true },
   { id: 'basement_main', lv: 'basement', name: 'Basement Storage', x0: -6, x1: 8, z0: -10, z1: 12 },
   { id: 'drawing_storage', lv: 'basement', name: 'Drawing Storage', x0: -16, x1: -6, z0: -10, z1: 12 },
@@ -270,6 +277,7 @@ export const TELEPORTS = {
   bunker_leave: { lv: 'basement', x: 14.4, z: -6, yaw: Math.PI / 2 },
   staff_eject: { lv: 'surface', x: -6.3, z: 7, yaw: -Math.PI / 2 },
   vault_eject: { lv: 'surface', x: -10.5, z: 8, yaw: -Math.PI / 2 },
+  owner_eject: { lv: 'surface', x: -10.0, z: 10.6, yaw: 0 },
 };
 
 // ---------- Collectibles (one-time per player) ----------
@@ -367,7 +375,7 @@ export const SHOP_POINTS = shopPoints();
 // ---------- Interactables ----------
 const it = (id, kind, lv, x, y, z, r, label, extra = {}) => ({ id, kind, lv, x, y, z, r, label, ...extra });
 export const INTERACTABLES = [
-  ...DOORS.filter((d) => d.type !== 'portal').map((d) =>
+  ...DOORS.filter((d) => d.type !== 'portal' && d.type !== 'scan').map((d) =>
     it('door:' + d.id, 'door', d.lv, d.x, 1.3, d.z, 2.4, d.label, { door: d.id })),
   it('staff_keypad', 'door', 'surface', -7.75, 1.35, 8.3, 2.2, 'Staff Keypad', { door: 'staff' }),
   it('vault_keypad', 'door', 'surface', -12.8, 1.35, 9.85, 2.2, 'Vault Keypad', { door: 'vault' }),
@@ -383,7 +391,10 @@ export const INTERACTABLES = [
   it('fitting_room_b', 'wardrobe', 'surface', 10.15, 1.3, -11.1, 1.8, 'Fitting Room Mirror'),
   ...SHOP_POINTS.map((sp) => it(sp.id, 'shop', 'surface', sp.x, sp.y, sp.z, sp.r, (ITEM_MAP[sp.item]?.name || 'Display') + ' (' + (ITEM_MAP[sp.item]?.price || 0) + ' gold)', { item: sp.item })),
   it('staff_terminal', 'staffpanel', 'surface', -10.5, 1.2, -1.2, 2.2, 'Staff Panel'),
-  it('staff_costume', 'staffcostume', 'surface', -9.0, 1.2, 11.0, 2.0, 'Staff Costume Display'),
+  it('staff_costume', 'staffcostume', 'surface', -9.1, 1.2, 9.9, 2.0, 'Staff Costume Display'),
+  it('owner_scanner', 'scanner', 'surface', -11.55, 1.55, 11.55, 1.6, 'Face Scanner'),
+  it('owner_exit', 'ownerexit', 'surface', -11.25, 1.2, 12.45, 1.5, 'Open Panel'),
+  it('owner_console', 'ownerconsole', 'surface', -10.5, 1.3, 15.5, 2.0, 'OWNER'),
   it('clock', 'clock', 'surface', 7.5, 1.6, -9.5, 2.2, 'Grandfather Clock'),
   it('tv', 'tv', 'surface', 4, 1.0, 1.3, 2.2, 'Broken TV'),
   it('fireplace', 'note', 'surface', -7.0, 0.7, -2.5, 2.2, 'Fireplace', { note: 'fireplace' }),
@@ -461,13 +472,21 @@ export const PROPS = [
   // staff room
   P('staff_terminal', 'surface', -10.5, -1.55, 0), P('display_case', 'surface', -12.45, 1.5, H, { item: 'golden_staff_crown' }),
   P('display_case', 'surface', -12.45, 4, H, { item: 'staff_kick_hammer' }), P('display_case', 'surface', -12.45, 11, H, { item: 'staff_gloves' }),
-  P('staff_mannequin', 'surface', -9.0, 11.3, Math.PI), P('staff_sign', 'surface', -7.85, 7, -H),
+  P('staff_mannequin', 'surface', -8.65, 9.9, -H), P('staff_sign', 'surface', -7.85, 7, -H),
+  P('face_scanner', 'surface', -11.55, 11.845, Math.PI),
+  // owner room
+  P('owner_console', 'surface', -10.5, 16.0, Math.PI), P('owner_exit_panel', 'surface', -11.25, 12.13, 0),
+  P('matrix_wall', 'surface', -12.86, 14.25, H), P('matrix_wall', 'surface', -8.14, 14.25, -H),
+  P('server_rack', 'surface', -12.45, 15.95, Math.PI), P('server_rack', 'surface', -8.55, 15.95, Math.PI),
+  P('specimen_tube', 'surface', -12.25, 13.1, H, { monster: 'fredrick' }), P('specimen_tube', 'surface', -8.75, 13.1, -H, { monster: 'gary' }),
+  P('neon_sign', 'surface', -10.5, 16.37, Math.PI, { text: 'OWNER', y: 3.2, color: '#3a8cff' }),
+  P('annex_roof', 'surface', -10.5, 14.25, 0),
   P('keypad', 'surface', -7.86, 8.3, -H, { y: 1.35 }), P('keypad', 'surface', -12.86, 9.85, -H, { y: 1.35, scanner: true }),
   P('crate', 'surface', -8.7, 4, 0), P('crate', 'surface', -8.7, 4.9, 0.2, { small: true }),
   // vault room
-  P('armor_stand', 'surface', -19.3, 4.6, -H, { item: 'shadow_armor' }), P('armor_stand', 'surface', -19.3, 6.3, -H, { item: 'phantom_armor' }),
-  P('armor_stand', 'surface', -19.3, 8.0, -H, { item: 'overlord_armor' }), P('armor_stand', 'surface', -19.3, 9.7, -H, { item: 'void_armor' }),
-  P('armor_stand', 'surface', -19.3, 11.3, -H, { item: 'guardian_armor' }), P('gold_pile', 'surface', -15, 11, 0),
+  P('armor_stand', 'surface', -19.3, 4.6, H, { item: 'shadow_armor' }), P('armor_stand', 'surface', -19.3, 6.3, H, { item: 'phantom_armor' }),
+  P('armor_stand', 'surface', -19.3, 8.0, H, { item: 'overlord_armor' }), P('armor_stand', 'surface', -19.3, 9.7, H, { item: 'void_armor' }),
+  P('armor_stand', 'surface', -19.3, 11.3, H, { item: 'guardian_armor' }), P('gold_pile', 'surface', -15, 11, 0),
   // shop ("Provisions")
   P('counter', 'surface', 18.0, -6.0, -H), P('shopkeeper', 'surface', 19.15, -6.0, -H), P('shop_sign', 'surface', 7.86, -6, H),
   P('neon_sign', 'surface', 19.87, -6.0, -H, { text: 'PROVISIONS', sub: 'for the night shift', y: 3.15 }),
@@ -519,6 +538,7 @@ export const PROP_COLLIDERS = {
   fireplace: [2.6, 0.9], couch: [2.2, 0.95], armchair: [1.0, 1.0], coffee_table: [1.2, 0.7], tv_stand: [1.4, 0.55],
   clock: [0.6, 0.5], desk: [1.6, 0.8], side_table: [0.6, 0.6], boxes: [0.9, 0.9], coat_rack: [0.5, 0.5],
   bookshelf: [2.2, 0.45], reading_chair: [1.0, 1.0], globe: [0.6, 0.6], old_desk: [1.6, 0.7], cabinet: [1.0, 0.6],
+  owner_console: [1.9, 0.75], server_rack: [0.7, 0.7], specimen_tube: [0.9, 0.9],
   small_table: [1.0, 0.7], staff_terminal: [1.4, 0.7], display_case: [1.0, 0.8], staff_mannequin: [0.7, 0.7],
   crate: [0.9, 0.9], armor_stand: [0.8, 0.8], counter: [4.0, 0.9], shop_shelf: [2.2, 0.5], mannequin: [0.6, 0.6],
   pedestal: [0.6, 0.6], toy_chest: [1.2, 0.6], rocking_horse: [1.0, 0.5], small_bed: [2.0, 1.0], dollhouse: [1.2, 0.6],
@@ -563,6 +583,7 @@ export function propColliders() {
 // ---------- Light fixtures (client keeps a small pool of real lights and moves them to the nearest fixtures) ----------
 const L = (lv, x, y, z, color, intensity, range, flicker) => ({ lv, x, y, z, color, intensity, range, flicker });
 export const LIGHTS = [
+  L('surface', -10.5, 3.6, 14.0, 0x30ff80, 4.5, 7, 0.08), L('surface', -10.5, 2.8, 15.9, 0x3a7aff, 3.2, 5, 0.04),
   L('surface', 0, 2.9, -5, 0xffc98a, 8, 11, 0.25), L('surface', -7.0, 0.7, -2.5, 0xff7a2a, 7, 8, 0.6),
   L('surface', -5, 3.6, -9.5, 0xffd8a0, 4, 7, 0.7), L('surface', 0, 2.9, 7, 0xffc080, 6, 9, 0.85),
   L('surface', -14, 3.5, -7, 0xffb070, 6, 9, 0.4), L('surface', -16.5, 1.3, 2.4, 0xff8a3a, 3.5, 5, 0.6),
@@ -612,6 +633,7 @@ export const FREDRICK_SPOTS = {
   center: { x: 0, z: 30 }, far_corner: { x: -30, z: 72 },
 };
 export const BACKYARD_OBSTACLES = [
+  { x: -10.5, z: 14.3, r: 3.0 }, // the owner annex
   { x: 0, z: 40, r: 2.3 }, { x: -16, z: 30, r: 2.2 }, { x: 10, z: 34, r: 0.6 }, { x: 12, z: 50, r: 0.9 }, { x: -10, z: 18, r: 1.0 },
   { x: -30, z: 22, r: 0.7 }, { x: -22, z: 50, r: 0.7 }, { x: -34, z: 66, r: 0.7 }, { x: 28, z: 26, r: 0.7 }, { x: 32, z: 44, r: 0.7 },
   { x: 12, z: 70, r: 0.7 }, { x: -8, z: 62, r: 0.7 }, { x: 34, z: 74, r: 0.7 }, { x: -26, z: 36, r: 0.7 }, { x: 27, z: 66, r: 0.7 },

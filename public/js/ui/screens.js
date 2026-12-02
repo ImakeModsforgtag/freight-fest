@@ -17,7 +17,7 @@ const ago = (t) => {
   if (s < 86400) return `${(s / 3600) | 0}h ago`;
   return `${(s / 86400) | 0}d ago`;
 };
-const REPORT_CATS = [['glitches', 'Abusing Glitches'], ['mean', 'Being Mean'], ['harassment', 'Harassment'], ['inappropriate', 'Inappropriate Behavior']];
+const REPORT_CATS = [['glitches', 'Abusing Glitches'], ['mean', 'Being Mean'], ['harassment', 'Harassment'], ['inappropriate', 'Inappropriate Behavior'], ['esp', 'ESP / Seeing Through Walls'], ['invisibility', 'Invisibility Hacks']];
 
 function header(ui, title, sub) {
   ui.text(title, 40, 58, { size: 38, bold: true, color: '#f0d9b0' });
@@ -397,13 +397,13 @@ export class ReportScreen {
   draw(ui) {
     header(ui, 'REPORT PLAYER', `${this.target.name}  ·  ID ${this.target.id}`);
     ui.text('What happened?', 60, 160, { size: 22, bold: true });
-    REPORT_CATS.forEach(([id, label], i) => ui.button('cat:' + id, label, 60 + (i % 2) * 400, 180 + Math.floor(i / 2) * 70, 380, 58, () => (this.cat = id), { active: this.cat === id, size: 20 }));
-    ui.text('Optional explanation (300 characters max)', 60, 350, { size: 18, color: C.dim });
-    ui.input('reportText', 60, 364, 1000, 52, { placeholder: 'Describe what happened...', max: 300 });
-    ui.text('Your report is private. The player will never see who reported them.', 60, 460, { size: 17, color: C.faint });
-    ui.button('submit', this.busy ? 'SENDING...' : 'SUBMIT REPORT', 60, 490, 300, 56, () => act(this, this.game.net.rpc('report:submit', { targetId: this.target.id, category: this.cat, explanation: ui.values.reportText || '' }).then((r) => { if (r.ok) { ui.values.reportText = ''; this.cat = null; } return r; })),
+    REPORT_CATS.forEach(([id, label], i) => ui.button('cat:' + id, label, 60 + (i % 2) * 400, 176 + Math.floor(i / 2) * 58, 380, 50, () => (this.cat = id), { active: this.cat === id, size: 19 }));
+    ui.text('Optional explanation (300 characters max)', 60, 372, { size: 18, color: C.dim });
+    ui.input('reportText', 60, 386, 1000, 52, { placeholder: 'Describe what happened...', max: 300 });
+    ui.text('Your report is private. The player will never see who reported them.', 60, 470, { size: 17, color: C.faint });
+    ui.button('submit', this.busy ? 'SENDING...' : 'SUBMIT REPORT', 60, 500, 300, 56, () => act(this, this.game.net.rpc('report:submit', { targetId: this.target.id, category: this.cat, explanation: ui.values.reportText || '' }).then((r) => { if (r.ok) { ui.values.reportText = ''; this.cat = null; } return r; })),
       { color: C.accent, size: 20, disabled: !this.cat || this.busy });
-    ui.button('back', 'Back', 380, 490, 160, 56, () => ui.back(), { size: 20 });
+    ui.button('back', 'Back', 380, 500, 160, 56, () => ui.back(), { size: 20 });
     message(ui, this);
   }
 }

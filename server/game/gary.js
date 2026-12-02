@@ -1,6 +1,7 @@
 // GARY the stuffed koala. Server-authoritative. Gary ONLY moves when no player in the room
 // is looking at him (view cone + line of sight computed here from each player's pose).
 import { GARY_NODES, GARY_EDGES, GARY_HOME, GARY_REVENGE_SPOTS, blocked } from '../../shared/world.js';
+import { navStep, pointNear } from '../../shared/nav.js';
 
 const ADJ = GARY_NODES.map(() => []);
 for (const [a, b] of GARY_EDGES) {
@@ -37,6 +38,9 @@ function bfs(from, to) {
 export class Gary {
   constructor(room) {
     this.room = room;
+    // Owner mod menu controls (MONSTER CONTROL tab). target = a player id.
+    this.ctl = { freeze: false, blind: false, run: false, target: null };
+    this.possessed = false; // the Owner is shapeshifted into Gary
     this.reset();
   }
 
@@ -63,12 +67,27 @@ export class Gary {
   state() {
     return {
       lv: this.lv, x: +this.x.toFixed(2), y: +this.y.toFixed(2), z: +this.z.toFixed(2), ry: +this.ry.toFixed(2),
-      w: this.watched ? 1 : 0, m: this.moving ? 1 : 0, s: this.spawned ? 1 : 0, mode: this.mode,
+      w: this.watched ? 1 : 0, m: this.moving ? 1 : 0, s: this.spawned && !this.possessed ? 1 : 0, mode: this.mode,
+      fz: this.ctl.freeze ? 1 : 0,
     };
   }
 
   status() {
-    return { spawned: this.spawned, level: this.lv, x: this.x, z: this.z, mode: this.mode, watched: this.watched };
+    return { spawned: this.spawned, level: this.lv, x: this.x, z: this.z, mode: this.mode, watched: this.watched, possessed: this.possessed, ctl: { ...this.ctl } };
+  }
+
+  possess(on) {
+    this.possessed = on;
+    if (!on) this.reset();
+  }
+
+  // Owner "Switch": Gary and a player trade places.
+  switchWith(p) {
+    const old = { lv: this.lv, x: this.x, z: this.z };
+    this.spawned = true;
+    this.lv = p.lv; this.x = p.x; this.y = 0; this.z = p.z; this.node = null; this.path = []; this.pending = null;
+    this.nav = null;
+    this.room.teleport(p, { lv: old.lv, x: old.x, z: old.z }, 'switch');
   }
 
   // Staff tools
@@ -120,8 +139,10 @@ export class Gary {
 
   update(dt) {
     this.moving = false;
-    if (!this.spawned) { this.watched = false; return; }
+    if (!this.spawned || this.possessed) { this.watched = false; return; }
     this.watched = this.look();
+    const c = this.ctl;
+    if (c.freeze) return; // frozen solid by the Owner
 
     if (this.watched) {
       // FROZEN. During Gary's Revenge, reward players who spot him up close.
@@ -144,10 +165,18 @@ export class Gary {
       return;
     }
 
+    // Owner forced target: hunt that one player anywhere in the house
+    const forced = c.target != null && !c.blind ? this.room.players.get(c.target) : null;
+    if (c.target != null && !this.room.players.has(c.target)) c.target = null;
+    if (forced && !forced.away && !forced.caught) {
+      if (this.cooldown > 0) { this.cooldown -= dt; return; }
+      return this.hunt(forced, dt, true);
+    }
     if (this.mode === 'revenge') return this.updateRevenge(dt);
     if (this.cooldown > 0) { this.cooldown -= dt; return; }
 
-    const target = this.room.nearestPlayer(this.lv, this.x, this.z, 24, (p) => !p.invisible && !p.caught);
+    const target = c.blind ? null : this.room.nearestPlayer(this.lv, this.x, this.z, c.run ? 32 : 24, (p) => !p.invisible && !p.caught);
+    if (target && (c.run || this.lv !== 'basement')) return this.hunt(target, dt, false);
     if (target) {
       this.mode = 'hunt';
       const d = Math.hypot(target.x - this.x, target.z - this.z);
@@ -165,6 +194,16 @@ export class Gary {
       return;
     }
 
+    // Off his home level with nothing to do: slip back home while nobody is looking.
+    if (this.lv !== 'basement') {
+      this.offHome = (this.offHome || 0) + dt;
+      if (this.offHome > 15) {
+        this.offHome = 0;
+        const n = GARY_NODES[GARY_HOME];
+        this.pending = { lv: 'basement', x: n[0], y: n[1], z: n[2], node: GARY_HOME };
+      }
+      return;
+    }
     // Nobody nearby: wander between hiding spots, sometimes going home.
     this.mode = 'wander';
     this.wanderTimer -= dt;
@@ -175,6 +214,32 @@ export class Gary {
       this.path = bfs(from, goal);
     }
     if (this.path.length) this.followGraph(null, WANDER_SPEED, dt);
+  }
+
+  // Grid-pathing hunt used by Owner controls (RUN can open doors) and off the basement graph.
+  hunt(target, dt, forced) {
+    this.mode = 'hunt';
+    if (target.lv !== this.lv) {
+      // appear on their level, somewhere nobody is looking
+      if (!this.pending) {
+        const spot = pointNear(target.lv, target.x, target.z, 4, 9, (x, z) => !this.room.isAnyoneLooking(target.lv, x, 0.25, z, { cone: 62, maxDist: 34 }));
+        if (spot) this.pending = { lv: target.lv, x: spot.x, y: 0, z: spot.z, node: null };
+      }
+      return;
+    }
+    this.node = null;
+    this.path = [];
+    this.y = Math.max(0, this.y - dt * 3);
+    const speed = HUNT_SPEED * (this.ctl.run ? 2.2 : 1) * (forced ? 1.15 : 1);
+    const ox = this.x, oz = this.z;
+    navStep(this, target.x, target.z, speed, dt, { lv: this.lv, doors: this.room.doors, canOpen: this.ctl.run, onDoor: (id) => this.room.monsterOpenDoor(id, 'gary') });
+    this.moving = Math.hypot(this.x - ox, this.z - oz) > 1e-4;
+    if (!this.ctl.blind && Math.hypot(target.x - this.x, target.z - this.z) < CATCH_DIST) {
+      if (this.room.catchPlayer(target, 'gary')) {
+        if (forced) this.cooldown = 5; // keep hunting from where he is
+        else this.afterCatch();
+      }
+    }
   }
 
   afterCatch() {
@@ -233,6 +298,7 @@ export class Gary {
     this.jumpTimer -= dt;
     // Anyone who wanders right up to an unwatched Gary gets caught.
     for (const p of this.room.activePlayers()) {
+      if (this.ctl.blind) break;
       if (p.lv === this.lv && !p.caught && Math.hypot(p.x - this.x, p.z - this.z) < 1.0) {
         if (this.room.catchPlayer(p, 'gary')) this.revengeVictims.add(p.id);
       }

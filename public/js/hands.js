@@ -309,8 +309,36 @@ export function makeHand(side) {
   side = side === 'left' ? 'left' : 'right';
   const g = new THREE.Group();
   g.name = 'hand_' + side;
-  const state = { grip: 0, trigger: 0, thumb: 0.75, point: false, glove: null, impl: null };
+  const state = { grip: 0, trigger: 0, thumb: 0.75, point: false, glove: null, impl: null, claws: null };
   const back = new THREE.Group();
+  const clawObjs = [];
+  // Shapeshifter claws: a long dark claw grows out of every fingertip (follows the finger bones).
+  const applyClaws = () => {
+    for (const c of clawObjs) c.removeFromParent();
+    clawObjs.length = 0;
+    const real = state.impl?.real;
+    if (state.claws == null || !real) return;
+    const m = new THREE.MeshStandardMaterial({ color: state.claws, roughness: 0.3, metalness: 0.25 });
+    const gs = g.getWorldScale(new THREE.Vector3()).x || 1;
+    g.updateMatrixWorld(true);
+    for (const f of [...FINGERS, 'thumb']) {
+      const d = real.bones[f === 'thumb' ? 'thumb-phalanx-distal' : `${f}-phalanx-distal`];
+      const t = real.bones[f === 'thumb' ? 'thumb-tip' : `${f}-tip`];
+      if (!d || !t || t.position.lengthSq() < 1e-12) continue;
+      const dir = t.position.clone().normalize();
+      const ws = d.getWorldScale(new THREE.Vector3()).x / gs || 1;
+      const len = f === 'pinky-finger' ? 0.07 : f === 'thumb' ? 0.06 : 0.1;
+      const geo = new THREE.ConeGeometry(0.009, len, 6);
+      geo.translate(0, len / 2, 0);
+      const claw = new THREE.Mesh(geo, m);
+      claw.position.copy(t.position).addScaledVector(dir, -0.004 / ws);
+      claw.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      claw.scale.setScalar(1 / ws);
+      claw.castShadow = true;
+      d.add(claw);
+      clawObjs.push(claw);
+    }
+  };
   const install = () => {
     if (state.impl?.real) return;
     if (state.impl) g.remove(state.impl.group);
@@ -331,6 +359,7 @@ export function makeHand(side) {
     }
     state.impl.setMaterial(state.glove);
     state.impl.pose(state.grip, state.trigger, state.thumb, state.point);
+    applyClaws();
   };
   if (loadState === 'ready' || loadState === 'failed') install();
   else {
@@ -345,6 +374,10 @@ export function makeHand(side) {
   };
   // decorations from glove cosmetics (lights, bands) sit on the back of the hand
   g.userData.backAnchor = back;
+  g.userData.setClaws = (on, color = 0x5a4a3a) => {
+    state.claws = on ? color : null;
+    applyClaws();
+  };
   // grip / trigger 0..1; opts.thumbDown (thumb resting on the buttons), opts.point (index off the trigger)
   g.userData.setCurl = (grip, trigger, opts = {}) => {
     state.grip = grip;

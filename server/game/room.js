@@ -3,6 +3,7 @@
 // the room, and rewards are only granted after range / line-of-sight / permission checks.
 import * as hub from '../hub.js';
 import * as store from '../store.js';
+import { UserError } from '../store.js';
 import { config } from '../config.js';
 import {
   DOORS, DOOR_MAP, INTERACT_MAP, zoneAt, blocked, LEVELS, SPAWNS, SPAWN_YAW, TELEPORTS,
@@ -10,12 +11,13 @@ import {
 } from '../../shared/world.js';
 import { ITEM_MAP } from '../../shared/catalog.js';
 import { DRAWINGS } from '../../shared/lore.js';
-import { can, canActOn, rank } from '../../shared/roles.js';
+import { can, canActOn, rank, isOwner } from '../../shared/roles.js';
 import { hashString, seededRandom } from '../../shared/achievements.js';
 import { Gary } from './gary.js';
 import { Fredrick } from './fredrick.js';
 import { Watcher } from './watcher.js';
 import { Events } from './events.js';
+import { WEAPON_KINDS, WEAPON_SIZES, WEAPON_EFFECTS } from '../../shared/weapons.js';
 
 const MAX_SPEED = 6.2;
 const AWAY_GRACE_MS = 30000;
@@ -26,6 +28,13 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
 const ok = (extra = {}) => ({ ok: true, ...extra });
 const fail = (error) => ({ ok: false, error });
 const LV_INDEX = { surface: 0, basement: 1, bunker: 2 };
+const SHAPE_FLAG = { fredrick: 128, gary: 256 };
+
+// Mod Checker: count unusual behaviour per player session (speeding, walking through walls...).
+export function markMod(o, key) {
+  const m = o.mod || (o.mod = { since: Date.now() });
+  m[key] = (m[key] || 0) + 1;
+}
 const PROP_REST = { teddy: 0.0, ball: 0.14, duck: 0.0, toy_car: 0.0, doll: 0.0, bucket: 0.0, skull: 0.0 };
 
 export function trinketIndices(day) {
@@ -95,6 +104,8 @@ export class Room {
       vr: false, fl: false, speed: 0, lastPoseAt: now(), tpSeq: 1, zone: null, away: false, awaySince: 0,
       caught: false, caughtUntil: 0, invisible: false, invisibleUntil: 0, phantomUntil: 0, shieldUntil: 0,
       cd: {}, rejects: 0, lastCorrect: 0, noiseAt: 0, keypadTries: [], joinedAt: now(),
+      // owner powers (only ever set for the Owner, checked on the server)
+      shape: null, gorilla: false, fy: 0, hideName: false, ownerWeapon: null, weaponEffect: 'knockback', frozenUntil: 0,
     };
     Object.defineProperties(p, {
       role: { get: () => o.role },
@@ -115,6 +126,8 @@ export class Room {
     const p = this.players.get(id);
     if (!p) return;
     this.releaseProps(p);
+    this.releaseShape(p);
+    for (const m of [this.gary, this.fredrick]) if (m.ctl.target === id) m.ctl.target = null;
     this.players.delete(id);
     p.o.socket?.leave(this.channel);
     this.emit('player:leave', { id, reason });
@@ -128,6 +141,7 @@ export class Room {
     p.away = true;
     p.awaySince = now();
     this.releaseProps(p);
+    this.releaseShape(p);
     this.emit('player:away', { id });
   }
 
@@ -145,9 +159,159 @@ export class Room {
 
   publicPlayer(p) {
     return {
-      id: p.id, name: p.name, role: p.role, level: p.level, title: p.title, equipped: p.equipped,
-      lv: p.lv, x: r2(p.x), z: r2(p.z), hh: r2(p.hh), yaw: r2(p.yaw), muted: isMuted(p.o), away: p.away,
+      id: p.id, name: p.hideName ? '???' : p.name, role: p.hideName ? 'PLAYER' : p.role, level: p.hideName ? 0 : p.level, title: p.hideName ? '' : p.title,
+      equipped: p.equipped, lv: p.lv, x: r2(p.x), z: r2(p.z), hh: r2(p.hh), yaw: r2(p.yaw), muted: isMuted(p.o), away: p.away,
+      weapon: p.ownerWeapon, shape: p.shape, hidden: p.hideName,
     };
+  }
+
+  // ---------- owner powers ----------
+  releaseShape(p) {
+    if (p.shape === 'fredrick') this.fredrick.possess(false);
+    if (p.shape === 'gary') this.gary.possess(false);
+    p.shape = null;
+  }
+
+  // Shapeshifter: become Fredrick or Gary. The real monster steps aside until you change back.
+  ownerShape(p, shape) {
+    if (shape && !['fredrick', 'gary'].includes(shape)) throw new UserError('Unknown shape.');
+    if (p.caught) throw new UserError('You are being respawned.');
+    if (p.shape === shape) return;
+    this.releaseShape(p);
+    if (shape === 'fredrick') this.fredrick.possess(true);
+    if (shape === 'gary') this.gary.possess(true);
+    p.shape = shape || null;
+    if (p.shape !== 'fredrick') p.hh = Math.min(p.hh, 2.2);
+    this.emit('player:update', this.publicPlayer(p));
+    this.emit('fx', { type: 'shapeshift', id: p.id, shape: p.shape, x: p.x, z: p.z, lv: p.lv });
+  }
+
+  // Claws while shapeshifted: a swipe that catches whoever is right in front of you.
+  ownerClaw(p, targetId) {
+    if (!p.shape) throw new UserError('Shapeshift first.');
+    const t = now();
+    if ((p.cd.claw || 0) > t) return { hit: false };
+    p.cd.claw = t + 650;
+    this.emit('fx', { type: 'claw_swipe', id: p.id, shape: p.shape });
+    const v = this.players.get(Number(targetId));
+    if (!v || v === p || v.lv !== p.lv || v.away || v.caught) return { hit: false };
+    if (Math.hypot(v.x - p.x, v.z - p.z) > 2.4) return { hit: false };
+    if (this.moveBlocked(p.lv, p.x, p.z, v.x, v.z)) return { hit: false };
+    const hit = this.catchPlayer(v, 'owner_' + p.shape);
+    if (hit) store.logStaff(p.id, 'owner_claw', v.id, { room: this.code, shape: p.shape }).catch(() => {});
+    return { hit };
+  }
+
+  // Gary's TP gun: teleport to a spot you can see on the same floor.
+  ownerTp(p, x, z) {
+    if (p.shape !== 'gary') throw new UserError('The TP gun only works as Gary.');
+    const t = now();
+    if ((p.cd.tp || 0) > t) throw new UserError('TP gun is recharging.');
+    if (!Number.isFinite(x) || !Number.isFinite(z)) throw new UserError('Bad target.');
+    const d = Math.hypot(x - p.x, z - p.z);
+    if (d > 35) throw new UserError('Too far for the TP gun.');
+    const zn = zoneAt(p.lv, x, z, 0.35);
+    if (!zn) throw new UserError('You cannot teleport there.');
+    if (zn.restrict && rank(p.role) < rank(zn.restrict)) throw new UserError('You cannot teleport there.');
+    if (reachFraction(p.lv, p.x, p.z, x, z, this.doors, 0.2) < 0.995) throw new UserError('Something is in the way.');
+    p.cd.tp = t + 900;
+    this.emit('fx', { type: 'tp_beam', id: p.id, lv: p.lv, from: [r2(p.x), r2(p.z)], to: [r2(x), r2(z)] });
+    this.teleport(p, { lv: p.lv, x, z, yaw: p.yaw }, 'tp_gun');
+    return { x, z };
+  }
+
+  // Custom weapons: the server checks range, line of sight and cooldown before anything happens.
+  ownerHit(p, a) {
+    const w = p.ownerWeapon;
+    if (!w) throw new UserError('Equip a weapon first.');
+    const k = WEAPON_KINDS[w.kind];
+    const t = now();
+    if ((p.cd.weapon || 0) > t) return { hit: false };
+    p.cd.weapon = t + k.cooldown;
+    const range = k.range * (k.melee ? WEAPON_SIZES[w.size] : 1) + (k.melee ? 0.4 : 0);
+    const effect = WEAPON_EFFECTS[p.weaponEffect] ? p.weaponEffect : 'knockback';
+    let target = null, tx = null, tz = null, ty = 1.2, monster = null;
+    if (a.monster === 'gary' && this.gary.spawned && !this.gary.possessed && this.gary.lv === p.lv) { monster = this.gary; tx = monster.x; tz = monster.z; ty = 0.5; }
+    else if (a.monster === 'fredrick' && this.fredrick.active && this.fredrick.lv === p.lv) { monster = this.fredrick; tx = monster.x; tz = monster.z; ty = 1.8; }
+    else if (a.targetId != null) {
+      target = this.players.get(Number(a.targetId));
+      if (!target || target === p || target.lv !== p.lv || target.away || target.caught) target = null;
+      else { tx = target.x; tz = target.z; ty = Math.max(0.6, target.hh - 0.4); }
+    }
+    let valid = tx != null && Math.hypot(tx - p.x, tz - p.z) <= range;
+    if (valid && reachFraction(p.lv, p.x, p.z, tx, tz, this.doors, 0) < 0.995) valid = false;
+    if (valid && !k.melee && !this.isLooking(p, tx, ty, tz, 30, range)) valid = false;
+    if (!k.melee) {
+      // tracer: to the target when it counts, otherwise to the (range checked) point the gun was aimed at
+      let to = valid ? [tx, LEVELS[p.lv].floor + ty, tz] : null;
+      if (!to && Array.isArray(a.to) && a.to.length === 3 && a.to.every(Number.isFinite)) {
+        const d = Math.hypot(a.to[0] - p.x, a.to[2] - p.z);
+        if (d <= k.range) to = a.to;
+      }
+      this.emit('fx', { type: 'weapon_shot', id: p.id, lv: p.lv, to: to ? to.map(r2) : null, glow: w.glow, kind: w.kind });
+    } else this.emit('fx', { type: 'weapon_swing', id: p.id, kind: w.kind, glow: w.glow });
+    if (!valid) return { hit: false };
+
+    if (monster) {
+      if (monster === this.gary) { this.gary.cooldown = Math.max(this.gary.cooldown, 5); this.gary.nav = null; }
+      else { this.fredrick.flinchCd = 0; this.fredrick.flinch(p); }
+      this.emit('fx', { type: 'weapon_hit', id: p.id, monster: a.monster, x: r2(tx), y: ty, z: r2(tz), effect: 'stun', glow: w.glow });
+      return { hit: true, monster: a.monster };
+    }
+    this.emit('fx', { type: 'weapon_hit', id: p.id, target: target.id, x: r2(tx), y: ty, z: r2(tz), effect, glow: w.glow });
+    if (effect === 'knockback') {
+      const d = Math.hypot(tx - p.x, tz - p.z) || 1;
+      const nx = (tx - p.x) / d, nz = (tz - p.z) / d;
+      const f = reachFraction(p.lv, tx, tz, tx + nx * 3, tz + nz * 3, this.doors, 0.35);
+      const dest = { lv: target.lv, x: tx + nx * 3 * Math.max(0, f - 0.05), z: tz + nz * 3 * Math.max(0, f - 0.05) };
+      if (zoneAt(dest.lv, dest.x, dest.z, 0.35)) this.teleport(target, dest, 'knockback');
+    } else if (effect === 'freeze') target.frozenUntil = t + 2500;
+    else if (effect === 'banish') this.respawn(target);
+    store.logStaff(p.id, 'owner_weapon', target.id, { room: this.code, kind: w.kind, effect }).catch(() => {});
+    return { hit: true, target: target.id, effect };
+  }
+
+  // MONSTER CONTROL tab.
+  ownerMonster(p, a) {
+    const name = a.monster === 'gary' ? 'gary' : a.monster === 'fredrick' ? 'fredrick' : null;
+    if (!name) throw new UserError('Pick Gary or Fredrick.');
+    const m = this[name];
+    if (m.possessed) throw new UserError(`You are ${name === 'gary' ? 'Gary' : 'Fredrick'} right now. Change back first.`);
+    const on = !!a.on;
+    switch (a.action) {
+      case 'freeze': m.ctl.freeze = on; break;
+      case 'blind': m.ctl.blind = on; break;
+      case 'run': m.ctl.run = on; break;
+      case 'target': {
+        if (a.targetId == null) { m.ctl.target = null; break; }
+        const v = this.players.get(Number(a.targetId));
+        if (!v || v.away) throw new UserError('That player is not here.');
+        m.ctl.target = v.id;
+        if (name === 'gary' && !m.spawned) m.spawnAt(null);
+        if (name === 'fredrick') m.wakeForOwner();
+        break;
+      }
+      case 'switch': {
+        const v = this.players.get(Number(a.targetId));
+        if (!v || v.away || v.caught) throw new UserError('That player is not here.');
+        if (v.shape) throw new UserError('They are shapeshifted.');
+        if (name === 'gary' && !m.spawned) m.spawnAt(null);
+        m.switchWith(v);
+        this.emit('fx', { type: 'monster_switch', monster: name, id: v.id });
+        break;
+      }
+      default: throw new UserError('Unknown control.');
+    }
+    store.logStaff(p.id, `owner_${name}_${a.action}`, a.targetId ?? null, { room: this.code, on }).catch(() => {});
+    return { gary: this.gary.status(), fredrick: this.fredrick.status() };
+  }
+
+  // A monster with RUN (or one leaving the house) shoves a door open.
+  monsterOpenDoor(id, who) {
+    const d = DOOR_MAP[id];
+    if (!d || this.doors[id] || d.type === 'locked' || d.type === 'scan' || d.type === 'portal') return;
+    this.setDoor(id, true, 6);
+    this.emit('fx', { type: 'door_bash', door: id, monster: who });
   }
 
   publicProp(pr) {
@@ -172,7 +336,7 @@ export class Room {
   isLooking(p, tx, ty, tz, coneDeg, maxDist, { opaque = true } = {}) {
     if (p.away) return false;
     const floor = LEVELS[p.lv].floor;
-    const ex = p.x, ey = floor + p.hh, ez = p.z;
+    const ex = p.x, ey = floor + p.hh + (p.fy || 0), ez = p.z;
     const dx = tx - ex, dy = floor + ty - ey, dz = tz - ez;
     const dist = Math.hypot(dx, dy, dz);
     if (dist > maxDist) return false;
@@ -218,6 +382,7 @@ export class Room {
   catchPlayer(p, monster) {
     const t = now();
     if (p.caught || p.away || p.caughtUntil > t) return false;
+    if (p.shape && !monster.startsWith('owner')) return false; // monsters leave their own kind alone
     if (p.shieldUntil > t) {
       this.emit('fx', { type: 'shield_block', id: p.id, monster });
       return false;
@@ -226,8 +391,8 @@ export class Room {
     p.caught = true;
     this.releaseProps(p);
     this.emit('caught', { id: p.id, monster });
-    this.award(p, monster === 'gary' ? 'caught_gary' : 'caught_fredrick');
-    store.incStat(p.id, 'caught_' + monster).catch(() => {});
+    if (!monster.startsWith('owner')) this.award(p, monster === 'gary' ? 'caught_gary' : 'caught_fredrick');
+    store.incStat(p.id, 'caught_' + (monster.includes('gary') ? 'gary' : 'fredrick')).catch(() => {});
     setTimeout(() => {
       if (this.players.get(p.id) === p) this.respawn(p);
     }, 2600);
@@ -275,19 +440,32 @@ export class Room {
     p.lastPoseAt = t;
     p.yaw = yaw % (Math.PI * 2);
     p.pitch = Math.max(-1.55, Math.min(1.55, pitch));
-    p.hh = Math.max(0.4, Math.min(2.2, hh));
+    // Fredrick shapeshift makes the Owner taller; Gorilla Movement lets the Owner leave the floor.
+    p.hh = Math.max(0.4, Math.min(p.shape === 'fredrick' ? 2.95 : 2.2, hh));
+    const L = LEVELS[p.lv];
+    const fy = num(d.fy);
+    p.fy = p.gorilla && !Number.isNaN(fy) ? Math.max(0, Math.min(L.ceil - L.floor - 0.8, fy)) : 0;
     p.vr = !!d.vr;
     p.fl = !!d.fl;
     if (p.caught) return;
+    if (p.frozenUntil > t) { // frozen by the Owner's weapon
+      if (Math.hypot(x - p.x, z - p.z) > 0.05) { p.needsCorrect = true; if (t - p.lastCorrect > 150) this.sendCorrection(p); }
+      return;
+    }
 
     const dist = Math.hypot(x - p.x, z - p.z);
+    const maxSpeed = p.gorilla ? 15 : MAX_SPEED;
     let valid = true;
     if (d.tp) {
       valid = dist <= 9.5 && t - (p.lastTp || 0) > 250;
       if (valid) p.lastTp = t;
-    } else valid = dist <= MAX_SPEED * dt * 1.4 + 0.4;
-    if (valid && dist > 0.0005 && this.moveBlocked(p.lv, p.x, p.z, x, z)) valid = false;
-    if (valid && !zoneAt(p.lv, x, z, 0.35)) valid = false;
+      else markMod(p.o, 'teleport');
+    } else {
+      valid = dist <= maxSpeed * dt * 1.4 + 0.4;
+      if (!valid) markMod(p.o, 'speed');
+    }
+    if (valid && dist > 0.0005 && this.moveBlocked(p.lv, p.x, p.z, x, z)) { valid = false; markMod(p.o, 'walls'); }
+    if (valid && !zoneAt(p.lv, x, z, 0.35)) { valid = false; markMod(p.o, 'bounds'); }
 
     if (valid) {
       p.speed = p.speed * 0.6 + (dist / dt) * 0.4;
@@ -309,6 +487,7 @@ export class Room {
       const out = h.slice(0, 7);
       // hands can't reach through walls, windows or closed doors, or below the floor / above the ceiling
       const f = reachFraction(p.lv, p.x, p.z, h[0], h[2], this.doors, 0);
+      if (f < 0.5) markMod(p.o, 'hands');
       if (f < 1) {
         const k = Math.max(0, f - 0.02);
         out[0] = p.x + (h[0] - p.x) * k;
@@ -332,8 +511,9 @@ export class Room {
 
   updateZone(p) {
     const z = zoneAt(p.lv, p.x, p.z, 0.3);
-    if (z && z.restrict && rank(p.role) < rank(z.restrict)) {
-      const dest = z.id === 'vault_room' && rank(p.role) >= rank('STAFF') ? TELEPORTS.vault_eject : TELEPORTS.staff_eject;
+    if (z && z.restrict && (rank(p.role) < rank(z.restrict) || (z.id === 'owner_room' && !isOwner(p.id, p.role)))) {
+      markMod(p.o, 'restricted');
+      const dest = z.id === 'owner_room' ? TELEPORTS.owner_eject : z.id === 'vault_room' && rank(p.role) >= rank('STAFF') ? TELEPORTS.vault_eject : TELEPORTS.staff_eject;
       this.teleport(p, dest, 'denied');
       this.emit('fx', { type: 'access_denied', id: p.id });
       hub.notify(p.id, 'ACCESS DENIED', 'danger');
@@ -401,6 +581,9 @@ export class Room {
       }
       case 'secret':
         return fail('Just an old bookshelf... one of the books looks out of place.');
+      case 'scan':
+        // the Owner's panel only answers to the face scanner (or the release button inside)
+        return fail('A smooth metal panel. There is a scanner on the wall next to it.');
       case 'code':
         if (!this.unlocked[doorId]) return fail('Locked tight. A keypad glows beside it.');
         this.setDoor(doorId, !this.doors[doorId]);
@@ -535,6 +718,28 @@ export class Room {
       case 'boiler':
         this.emit('fx', { type: 'boiler_bang' });
         return ok({ message: 'The boiler groans. On the far wall, a rusty panel with a keypad.' });
+      case 'scanner': {
+        // Face scanner: runs a "biometric lookup" of who is standing in front of it. Only player
+        // ID 0 (the Owner, enforced by the database) gets in. The result comes from the server.
+        if ((p.cd.scan || 0) > now()) return fail('Scanner is busy...');
+        p.cd.scan = now() + 3200;
+        const granted = isOwner(p.id, p.role);
+        this.emit('fx', { type: 'face_scan', id: p.id, pid: p.id, role: granted ? 'OWNER' : p.role, ok: granted });
+        if (!granted) {
+          store.logActivity('access_denied', p.id, this.code, { door: 'owner' });
+          setTimeout(() => hub.notify(p.id, 'FACE NOT RECOGNISED. ACCESS DENIED', 'danger'), 2300);
+          return ok({ scanning: true });
+        }
+        setTimeout(() => { if (this.players.get(p.id) === p) this.setDoor('owner', true, DOOR_MAP.owner.autoClose); }, 2400);
+        return ok({ scanning: true });
+      }
+      case 'ownerexit':
+        if (!isOwner(p.id, p.role)) return fail('ACCESS DENIED');
+        this.setDoor('owner', !this.doors.owner, this.doors.owner ? 0 : DOOR_MAP.owner.autoClose);
+        return ok();
+      case 'ownerconsole':
+        if (!isOwner(p.id, p.role)) return fail('ACCESS DENIED');
+        return ok({ ui: 'ownermenu' });
       case 'staffpanel':
         if (!can(p.role, 'staffPanel')) {
           this.emit('fx', { type: 'access_denied', id: p.id });
@@ -741,8 +946,11 @@ export class Room {
       if (p.shieldUntil > t) flags |= 16;
       if (p.caught) flags |= 32;
       if (isMuted(p.o)) flags |= 64;
+      if (p.shape) flags |= SHAPE_FLAG[p.shape];
+      if (p.gorilla) flags |= 512;
+      if (p.frozenUntil > t) flags |= 1024;
       ps.push([p.id, LV_INDEX[p.lv], r2(p.x), r2(p.hh), r2(p.z), r2(p.yaw), r2(p.pitch), flags,
-        p.lh ? p.lh.map(r3) : 0, p.rh ? p.rh.map(r3) : 0]);
+        p.lh ? p.lh.map(r3) : 0, p.rh ? p.rh.map(r3) : 0, r2(p.fy)]);
     }
     return { t, p: ps, g: this.gary.state(), f: this.fredrick.state_(), w: this.watcher.state() };
   }

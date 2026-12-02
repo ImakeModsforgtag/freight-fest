@@ -5,6 +5,7 @@ import { WALLS, DOORS, ZONES, LEVELS, WALL_T, DOOR_H, PROPS, isHorizontal, propC
 import { Batch, PB, scaleUV } from './batch.js';
 import { mat, registerMaterial, cobwebTexture, canvasTexture, glowMat, colorMat } from '../textures.js';
 import { PROP_BUILDERS } from './props.js';
+import { OWNER_PROPS, updateOwnerProps } from './ownerprops.js';
 import { buildDisplayModel } from '../cosmetics.js';
 import { Avatar } from '../characters.js';
 
@@ -14,10 +15,11 @@ const ZONE_FLOOR = {
   basement_main: 'concrete', drawing_storage: 'concrete', boiler_room: 'concrete_dark',
   bunker_entrance: 'concrete_dark', bunker_hall: 'tile', bunker_lab_a: 'tile', bunker_storage: 'concrete',
   bunker_research: 'tile', bunker_control: 'tile', bunker_lab_b: 'tile', bunker_vault: 'metal_dark',
+  owner_room: 'owner_floor',
 };
 const ZONE_CEIL = {
   main_room: 'plaster', rear_hall: 'plaster', library: 'plaster', secret_room: 'plaster', vault_room: 'metal',
-  staff_room: 'metal', shop: 'shop_ceiling', playroom: 'plaster',
+  staff_room: 'metal', shop: 'shop_ceiling', playroom: 'plaster', owner_room: 'black_glass',
 };
 
 let cobwebsReady = false;
@@ -108,6 +110,29 @@ class DoorView {
         this.root.add(step);
       }
       this.slideDist = DOOR_H - 0.1;
+    } else if (style === 'owner') {
+      // Secret split panel: two halves that look like the staff room's metal wall from outside,
+      // with a hairline green seam, and glowing blue trim on the Owner's side.
+      this.mode = 'split';
+      this.panel = new THREE.Group();
+      this.halves = [];
+      for (const s of [-1, 1]) {
+        const half = new THREE.Group();
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(w / 2, DOOR_H + 0.04, WALL_T - 0.004), mat('metal'));
+        slab.position.set(s * w / 4, (DOOR_H + 0.04) / 2, 0);
+        const base = new THREE.Mesh(new THREE.BoxGeometry(w / 2, 0.14, 0.03), mat('trim'));
+        base.position.set(s * w / 4, 0.07, -WALL_T / 2 - 0.012);
+        const inner = new THREE.Mesh(new THREE.PlaneGeometry(w / 2 - 0.02, DOOR_H), mat('owner_wall'));
+        inner.position.set(s * w / 4, DOOR_H / 2, WALL_T / 2 + 0.001);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.025, DOOR_H * 0.92, 0.02), glowMat(0x3a8cff, 2.4));
+        trim.position.set(s * 0.03, DOOR_H / 2, WALL_T / 2 + 0.01);
+        const seam = new THREE.Mesh(new THREE.BoxGeometry(0.004, DOOR_H * 0.98, 0.01), glowMat(0x30ff70, 0.3));
+        seam.position.set(s * 0.003, DOOR_H / 2, -WALL_T / 2 - 0.003);
+        half.add(slab, base, inner, trim, seam);
+        this.panel.add(half);
+        this.halves.push({ g: half, s });
+      }
+      this.slideDist = w / 2 + 0.02;
     } else if (style === 'metal') {
       this.mode = 'slide';
       this.panel = new THREE.Group();
@@ -173,6 +198,7 @@ class DoorView {
     const e = this.t * this.t * (3 - 2 * this.t);
     if (this.mode === 'swing') this.panelHolder.rotation.y = this.swingAngle * e;
     else if (this.mode === 'slide') this.panel.position.x = this.slideDist * e;
+    else if (this.mode === 'split') for (const h of this.halves) h.g.position.x = h.s * this.slideDist * e;
     else if (this.mode === 'lift') this.panel.position.y = this.slideDist * e;
     if (this.rattle > 0) {
       this.rattle -= dt;
@@ -190,7 +216,7 @@ export class Level {
     this.group.name = 'level:' + lv;
     this.doors = new Map();
     this.anims = [];
-    this.refs = { tv: [], clocks: [], leaderboards: [], hatches: [], monitors: [], maps: [], emitters: [], swings: [], lair: null };
+    this.refs = { tv: [], clocks: [], leaderboards: [], hatches: [], monitors: [], maps: [], emitters: [], swings: [], lair: null, owner: {} };
     this.colliders = [...SOLID[lv], ...propColliders()[lv]];
     this.hooks = hooks;
     this.build();
@@ -251,7 +277,7 @@ export class Level {
     };
     for (const p of PROPS) {
       if (p.lv !== lv) continue;
-      const fn = PROP_BUILDERS[p.type];
+      const fn = PROP_BUILDERS[p.type] || OWNER_PROPS[p.type];
       if (!fn) continue;
       const inShop = lv === 'surface' && p.x > 7.9 && p.x < 20.1 && p.z > -12.1 && p.z < 0.1;
       const pb = new PB(inShop ? shopBatch : batch, p.x, L.floor, p.z, p.rot, null);
@@ -311,7 +337,8 @@ export class Level {
       } else {
         const top = o.kind === 'arch' ? Math.min(H, 2.75) : Math.min(H, DOOR_H + 0.04);
         if (top < H) pieces.push([a, b, top, H]);
-        this.doorFrame(batch, horiz, fixed, a, b, top, floor);
+        // the Owner's panel is hidden: no frame, it should look like more wall
+        if (DOORS.find((d) => d.id === o.door)?.style !== 'owner') this.doorFrame(batch, horiz, fixed, a, b, top, floor);
       }
       cur = Math.max(cur, b);
     }
@@ -415,6 +442,8 @@ export class Level {
       hatch(lid) { self.refs.hatches.push(lid); },
       swing(sw, x) { self.refs.swings.push({ sw, phase: x }); },
       spin(obj, speed) { self.anims.push((dt) => (obj.rotation.z += dt * speed)); },
+      anim(fn) { self.anims.push(fn); },
+      ownerRef(key, obj) { self.refs.owner[key] = obj; },
       lairEyes(x, y, z) {
         const g = new THREE.Group();
         for (const s of [-1, 1]) {
@@ -533,6 +562,7 @@ export class Level {
     }
     for (const d of this.doors.values()) d.update(dt);
     for (const fn of this.anims) fn(dt, t);
+    if (this.lv === 'surface' && viewer) updateOwnerProps(this.refs.owner, dt, t, Math.hypot(viewer.pos.x + 10.5, viewer.pos.z - 13) < 13);
     for (const s of this.refs.swings) s.sw.rotation.x = Math.sin(t * 0.9 + s.phase) * 0.18 * (this.hooks?.windStrength?.() ?? 1);
   }
 }

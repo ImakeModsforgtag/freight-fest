@@ -95,11 +95,12 @@ export class HUD {
       let ey = vr ? 170 : 90;
       for (const ev of g.activeEvents.values()) { txt(ev.name.toUpperCase(), vr ? W / 2 : W - 20, ey, 17, '#ff7a5c', vr ? 'center' : 'right', true); ey += 24; }
       // tool + ability
-      const tool = p.equipped.tool && ITEM_MAP[p.equipped.tool];
+      const ownerTool = g.owner?.hudTool();
+      const tool = ownerTool || (p.equipped.tool && ITEM_MAP[p.equipped.tool]);
       if (tool) {
         const tx = vr ? W - 150 : W - 20, ty = vr ? H - 90 : H - 60;
         txt(tool.name, tx, ty, 20, '#f0d9b0', 'right', true);
-        txt(g.toolHint(), tx, ty + 24, 14, '#a8977a', 'right');
+        txt(ownerTool ? ownerTool.hint : g.toolHint(), tx, ty + 24, 14, '#a8977a', 'right');
       }
       if (p.equipped.armor) {
         const cd = g.abilityCooldownLeft();

@@ -6,6 +6,40 @@ import { settings } from './settings.js';
 
 const ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
 
+// Real-time pitch shifter (two crossfaded delay taps). Used by the Owner's Fredrick shapeshift:
+// Fredrick's voice goes deep and everyone else's goes small.
+const PITCH_WORKLET = `
+class FFPitch extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [{ name: 'ratio', defaultValue: 1, minValue: 0.5, maxValue: 2, automationRate: 'k-rate' }]; }
+  constructor() { super(); this.N = 8192; this.buf = new Float32Array(this.N); this.w = 0; this.ph = 0; this.win = 1536; }
+  read(pos) { const N = this.N; pos = ((pos % N) + N) % N; const i = Math.floor(pos), f = pos - i; return this.buf[i] * (1 - f) + this.buf[(i + 1) % N] * f; }
+  process(inputs, outputs, params) {
+    const out = outputs[0];
+    if (!out || !out[0]) return true;
+    const inp = inputs[0] && inputs[0][0];
+    const r = params.ratio[0];
+    const o = out[0];
+    for (let i = 0; i < o.length; i++) {
+      const x = inp ? inp[i] : 0;
+      this.buf[this.w] = x;
+      if (r === 1) o[i] = x;
+      else {
+        this.ph += (1 - r) / this.win;
+        this.ph -= Math.floor(this.ph);
+        const p2 = (this.ph + 0.5) % 1;
+        const g1 = Math.sin(Math.PI * this.ph) ** 2, g2 = Math.sin(Math.PI * p2) ** 2;
+        o[i] = this.read(this.w - this.ph * this.win - 1) * g1 + this.read(this.w - p2 * this.win - 1) * g2;
+      }
+      this.w = (this.w + 1) % this.N;
+    }
+    for (let c = 1; c < out.length; c++) out[c].set(o);
+    return true;
+  }
+}
+registerProcessor('ff-pitch', FFPitch);
+`;
+export const VOICE_PITCH = { deep: 0.72, small: 1.38 };
+
 export class Voice {
   constructor(game) {
     this.game = game;
@@ -14,6 +48,37 @@ export class Voice {
     this.stream = null;
     this.peers = new Map();
     this.localMuted = new Set();
+    this.shapeshifter = null; // player id wearing Fredrick's shape (null = nobody)
+    this.worklet = null;
+  }
+
+  ensureWorklet(ctx) {
+    if (!this.worklet) {
+      if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') this.worklet = Promise.resolve(false);
+      else {
+        const url = URL.createObjectURL(new Blob([PITCH_WORKLET], { type: 'application/javascript' }));
+        this.worklet = ctx.audioWorklet.addModule(url).then(() => true).catch((e) => { console.warn('pitch worklet unavailable', e); return false; });
+      }
+    }
+    return this.worklet;
+  }
+
+  setShapeshifter(id) {
+    this.shapeshifter = id;
+    this.applyPitch();
+  }
+
+  ratioFor(id) {
+    if (this.shapeshifter == null) return 1;
+    return id === this.shapeshifter ? VOICE_PITCH.deep : VOICE_PITCH.small;
+  }
+
+  applyPitch() {
+    const ctx = this.game.audio.listener.context;
+    for (const [id, p] of this.peers) {
+      if (!p.pitch) continue;
+      p.pitch.parameters.get('ratio').setValueAtTime(this.ratioFor(id), ctx.currentTime);
+    }
   }
 
   isLocallyMuted(id) {
@@ -136,6 +201,16 @@ export class Voice {
     av.head.add(snd);
     p.sound = snd;
     this.applyVolumes();
+    // route the voice through the pitch shifter (it passes audio straight through at ratio 1)
+    const ctx = this.game.audio.listener.context;
+    this.ensureWorklet(ctx).then((ok) => {
+      if (!ok || this.peers.get(id) !== p || p.sound !== snd) return;
+      try {
+        p.pitch = new AudioWorkletNode(ctx, 'ff-pitch', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+        snd.setFilters([p.pitch]);
+        this.applyPitch();
+      } catch (e) { console.warn('pitch shifter failed', e); }
+    });
   }
 
   applyVolumes() {
@@ -143,7 +218,7 @@ export class Voice {
       if (!p.sound) continue;
       const av = this.game.avatars.get(id);
       const serverMuted = av && (av.state.flags & 64);
-      p.sound.setVolume(this.localMuted.has(id) || serverMuted ? 0 : settings.voice);
+      p.sound.setVolume(this.localMuted.has(id) || serverMuted || settings.muteVoices ? 0 : settings.voice);
     }
   }
 
@@ -152,6 +227,7 @@ export class Voice {
     if (!p) return;
     try { p.pc.close(); } catch {}
     p.sound?.removeFromParent();
+    try { p.pitch?.disconnect(); } catch {}
     if (p.el) p.el.srcObject = null;
     this.peers.delete(id);
   }

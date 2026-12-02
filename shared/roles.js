@@ -30,7 +30,13 @@ export const PERMS = {
   vault: 'ADMIN',
   roles: 'OWNER',
   settings: 'OWNER',
+  ownerMenu: 'OWNER',
 };
+
+// The Owner is always player ID 0 (enforced by the database). Owner-only powers check both.
+export function isOwner(id, role) {
+  return id === 0 && role === 'OWNER';
+}
 
 export function rank(role) {
   return ROLE_RANK[role] ?? 0;

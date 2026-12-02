@@ -18,7 +18,8 @@ import { Voice } from './voice.js';
 import { Avatar, buildGary, buildWatcher } from './characters.js';
 import { buildFredrick, animateFredrick as animateFredrickModel } from './fredrick.js';
 import { buildItemModel, buildDisplayModel } from './cosmetics.js';
-import { loadHands } from './hands.js';
+import { loadHands, makeHand } from './hands.js';
+import { OwnerSystem } from './owner.js';
 
 const LV_NAMES = ['surface', 'basement', 'bunker'];
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -29,7 +30,10 @@ const angLerp = (a, b, t) => {
 };
 const VERB = { door: 'Open / close', note: 'Read', collectible: 'Pick up', trinket: 'Pick up', pickup: 'Pick up', hatch: 'Climb down', ladder: 'Climb', portal: 'Enter',
   keypad: 'Use', computer: 'Use', shop: 'Browse', leaderboard: 'View', staffpanel: 'Open', armor: 'Equip', staffcostume: 'Wear', cabinet: 'Open', drawings: 'Look through',
-  redbook: 'Pull', lever: 'Pull', clock: 'Check', tv: 'Hit', boiler: 'Inspect', monitors: 'Watch', map: 'Study', trampoline: 'Peek under', swing: 'Push', vaultchest: 'Open' };
+  redbook: 'Pull', lever: 'Pull', clock: 'Check', tv: 'Hit', boiler: 'Inspect', monitors: 'Watch', map: 'Study', trampoline: 'Peek under', swing: 'Push', vaultchest: 'Open',
+  scanner: 'Use', ownerexit: 'Press', ownerconsole: 'Open' };
+// Fredrick is out (and drawn) unless he is asleep, hiding, or someone is wearing his shape.
+const fredOut = (f) => !!f && !['sleeping', 'possessed'].includes(f.st);
 
 class InviteScreen {
   constructor(game, inv) { this.game = game; this.inv = inv; }
@@ -107,6 +111,7 @@ export class Game {
     this.bindPanelDom();
     this.controls = new Controls(this);
     this.voice = new Voice(this);
+    this.owner = new OwnerSystem(this);
     onProgress('Building the house');
     await new Promise((r) => setTimeout(r, 30));
     this.setLevel('surface');
@@ -258,16 +263,17 @@ export class Game {
     }
     // ---- Fredrick ----
     const f = s.f, F = this.fred;
-    const active = !['sleeping'].includes(f.st);
-    F.root.visible = active && this.lv === 'surface';
-    if (!F.cur || Math.hypot(F.cur.x - f.x, F.cur.z - f.z) > 4) F.cur = { x: f.x, z: f.z, ry: f.ry };
+    const active = fredOut(f);
+    const fLv = f.lv || 'surface';
+    F.root.visible = active && this.lv === fLv;
+    if (!F.cur || Math.hypot(F.cur.x - f.x, F.cur.z - f.z) > 4 || F.cur.lv !== fLv) F.cur = { x: f.x, z: f.z, ry: f.ry, lv: fLv };
     const pk = 1 - Math.exp(-dt * 8);
     const ox = F.cur.x, oz = F.cur.z;
     F.cur.x = lerp(F.cur.x, f.x, pk); F.cur.z = lerp(F.cur.z, f.z, pk); F.cur.ry = angLerp(F.cur.ry, f.ry, pk);
     const fSpeed = Math.hypot(F.cur.x - ox, F.cur.z - oz) / Math.max(dt, 1e-3);
-    F.root.position.set(F.cur.x, 0, F.cur.z);
+    F.root.position.set(F.cur.x, LEVELS[fLv].floor, F.cur.z);
     F.root.rotation.y = F.cur.ry;
-    this.animateFredrick(f, fSpeed, dt, t, head);
+    if (active) this.animateFredrick(f, f.fz ? 0 : fSpeed, dt, t, head);
     if (this.level?.refs.lair) this.level.refs.lair.visible = f.st === 'sleeping' && Math.sin(t * 0.6) > -0.2 && Math.sin(t * 3.1) < 0.97;
     if (F.root.visible) {
       const fd = Math.hypot(head.x - F.cur.x, head.z - F.cur.z);
@@ -328,7 +334,7 @@ export class Game {
     n.on('xp', ({ amount }) => { if (amount >= 15) this.hud.notify(`+${amount} XP`, 'level'); });
     n.on('levelUp', (l) => { this.hud.bigText(`LEVEL ${l.level}!`, '#c080ff', 2500); this.hud.notify(`You are now "${l.title}". +${l.coins} gold${l.reward ? '  New item: ' + ITEM_MAP[l.reward]?.name : ''}`, 'level'); this.audio.play('fanfare', { volume: 0.7, subtitle: false }); });
     n.on('dailyComplete', (d) => this.hud.notify(`Daily challenge complete: ${d.name}  +${d.coins} gold  +${d.xp} XP`, 'achievement'));
-    n.on('itemGranted', ({ itemId }) => this.hud.notify(`New item: ${ITEM_MAP[itemId]?.name || itemId}`, 'achievement'));
+    n.on('itemGranted', ({ itemId, source }) => { if (source !== 'owner') this.hud.notify(`New item: ${ITEM_MAP[itemId]?.name || itemId}`, 'achievement'); });
     n.on('profile', (p) => this.onProfile(p));
     n.on('kicked', (k) => this.onKicked(k));
     n.on('invite', (inv) => { this.audio.play('chime', { volume: 0.5, subtitle: false }); if (!this.ui.isOpen) this.openUI(new InviteScreen(this, inv)); else this.hud.notify(`${inv.from} invited you to ${inv.roomName} (code ${inv.code})`, 'friend'); });
@@ -361,6 +367,7 @@ export class Game {
     this.props = {};
     for (const pr of st.props) this.props[pr.id] = pr;
     this.held = null;
+    this.owner.onRoomState();
     for (const type of [...this.activeEvents.keys()]) this.onEvent({ type, phase: 'end', silent: true });
     for (const ev of st.events) this.onEvent({ type: ev.type, phase: 'start', name: ev.type.replace('_', ' '), silent: true });
     this.trinkets = st.trinkets;
@@ -406,7 +413,7 @@ export class Game {
       if (!av) continue;
       const lv = LV_NAMES[p[1]];
       av.lv = lv;
-      av.setTarget({ x: p[2], y: LEVELS[lv].floor, z: p[4], hh: p[3], yaw: p[5], pitch: p[6], flags: p[7], lh: p[8] || null, rh: p[9] || null });
+      av.setTarget({ x: p[2], y: LEVELS[lv].floor + (p[10] || 0), z: p[4], hh: p[3], yaw: p[5], pitch: p[6], flags: p[7], lh: p[8] || null, rh: p[9] || null });
       av.root.visible = lv === this.lv && av.root.visible;
     }
   }
@@ -434,7 +441,7 @@ export class Game {
     if (d && was !== open) {
       const pos = d.root.position.clone().add(new THREE.Vector3(0, 1.2, 0));
       const style = d.d.style;
-      const name = style === 'vault' ? 'vault' : style === 'metal' || style === 'bunker' ? 'metal_door' : style === 'bookshelf' ? 'creak' : open ? 'door_open' : 'door_close';
+      const name = style === 'vault' ? 'vault' : style === 'metal' || style === 'bunker' || style === 'owner' ? 'metal_door' : style === 'bookshelf' ? 'creak' : open ? 'door_open' : 'door_close';
       this.audio.play(name, { pos, volume: 0.9, subtitle: false });
     }
   }
@@ -451,9 +458,12 @@ export class Game {
   }
 
   onCaught({ id, monster }) {
+    monster = String(monster || '').includes('gary') ? 'gary' : 'fredrick';
     if (id === this.profile.id) {
-      this.jumpscare.play(monster);
-      this.audio.play('scream', { volume: 1.0 });
+      if (settings.jumpscare !== false) {
+        this.jumpscare.play(monster);
+        this.audio.play('scream', { volume: 1.0 });
+      }
       this.frozen = true;
       this.effects.shake = 1;
       if (this.ui.isOpen) this.ui.close();
@@ -529,6 +539,7 @@ export class Game {
   }
 
   onFx(fx) {
+    if (this.owner.onFx(fx)) return;
     const who = fx.id != null ? this.avatarOrMe(fx.id) : null;
     const pos = who?.pos;
     const sameLevel = !who || who.me || who.av?.lv === this.lv;
@@ -715,6 +726,7 @@ export class Game {
       case 'clock': return this.openUI(new ClockScreen(this));
       case 'monitors': return this.openUI(new MonitorScreen(this));
       case 'map': return this.openUI(new MonitorScreen(this, 'PROPERTY MAP'));
+      case 'ownermenu': return this.owner.openFromConsole();
     }
   }
 
@@ -833,6 +845,7 @@ export class Game {
   }
 
   async useTool(ctrl = null) {
+    if (this.owner.onPrimary(ctrl)) return;
     const tool = this.profile.equipped.tool;
     if (!tool) return this.hud.notify('No tool equipped. Open the menu → Inventory.', 'info');
     if (['flashlight', 'lantern', 'glow_stick'].includes(tool)) {
@@ -883,22 +896,45 @@ export class Game {
     this.viewTool.clear();
     const rc = this.controls?.ctrl.find((c) => c.toolSlot);
     rc?.toolSlot.clear();
-    if (!id) return;
-    const m = buildItemModel(id);
+    // the Owner's weapon, TP gun or claws replace the normal tool while they are active
+    const override = this.owner?.toolOverride();
+    if (!id && !override) return;
+    const make = override || (() => buildItemModel(id));
+    const m = make();
     if (m && !m.gloves) {
-      this.viewTool.add(m);
-      m.rotation.set(0.15, 0.1, 0);
-      if (rc) rc.toolSlot.add(buildItemModel(id));
+      // desktop: your own right hand holds the tool, mounted exactly like the VR hand mount
+      if (!this.viewHand) {
+        this.viewHand = makeHand('right');
+        this.viewSlot = new THREE.Group();
+        this.viewSlot.rotation.x = -0.6;
+        this.viewSlot.position.set(0, 0, -0.02);
+        this.viewHand.add(this.viewSlot);
+        this.refreshLocalGloves();
+      }
+      this.viewSlot.clear();
+      this.viewSlot.add(m);
+      if (m.userData.openHand) {
+        // shapeshifter claw hand: raised with the fingers spread so you can see the claws
+        this.viewHand.rotation.set(1.3, 0.35, -0.25);
+        this.viewHand.userData.setCurl(0.3, 0.2);
+      } else {
+        this.viewHand.rotation.set(0.6 + 0.15, 0.1, 0);
+        this.viewHand.userData.setCurl(0.95, 0.65);
+      }
+      this.viewTool.add(this.viewHand);
+      if (rc) rc.toolSlot.add(make());
+      this.owner?.applyShapeLocal();
     }
   }
 
   refreshLocalGloves() {
     const id = this.profile?.equipped?.hands;
-    for (const c of this.controls?.ctrl || []) {
-      if (!c.hand) continue;
-      c.hand.userData.setGlove(null);
+    const hands = (this.controls?.ctrl || []).map((c) => c.hand).filter(Boolean);
+    if (this.viewHand) hands.push(this.viewHand);
+    for (const hand of hands) {
+      hand.userData.setGlove(null);
       const m = id && buildItemModel(id);
-      if (m?.gloves) m.gloves(c.hand);
+      if (m?.gloves) m.gloves(hand);
     }
   }
 
@@ -979,7 +1015,7 @@ export class Game {
   onUiClosed() {
     this.ui.mesh.visible = false;
     this.ui.canvas.remove();
-    if (this.started && !this.controls.vr) this.controls.lock();
+    if (this.started && !this.controls.vr && !this.owner?.menuOpen) this.controls.lock();
   }
 
   uiRayHit(ray) {
@@ -1006,6 +1042,7 @@ export class Game {
 
   onXR(on) {
     this.ui.close();
+    this.owner?.closeMenu();
     this.hud.vrMesh.visible = on;
     this.viewTool.visible = !on;
     if (on) {
@@ -1167,7 +1204,7 @@ export class Game {
       out.push({ angle: Math.atan2(right, fwd), dist: Math.hypot(dx, dz), color });
     };
     if (s.g?.s && s.g.lv === this.lv) add(s.g.x, s.g.z, '#ffb040');
-    if (this.lv === 'surface' && s.f && s.f.st !== 'sleeping') add(s.f.x, s.f.z, '#ff4030');
+    if (fredOut(s.f) && (s.f.lv || 'surface') === this.lv) add(s.f.x, s.f.z, '#ff4030');
     if (s.w?.v && s.w.lv === this.lv) add(s.w.x, s.w.z, '#ffffff');
     return out;
   }
@@ -1239,7 +1276,8 @@ export class Game {
     const c = this.controls;
     const head = c.getHead(new THREE.Vector3());
     const floor = LEVELS[this.lv].floor;
-    const pose = { x: head.x, z: head.z, hh: Math.max(0.5, head.y - floor), yaw: c.cameraYaw(), pitch: c.cameraPitch(), vr: c.vr, fl: this.lightOn, s: this.seq, tp };
+    const pose = { x: head.x, z: head.z, hh: Math.max(0.5, head.y - floor - c.fy), yaw: c.cameraYaw(), pitch: c.cameraPitch(), vr: c.vr, fl: this.lightOn, s: this.seq, tp };
+    if (c.fy > 0) pose.fy = c.fy;
     if (c.vr) {
       const hand = (ctrl) => {
         if (!ctrl) return null;
@@ -1268,6 +1306,7 @@ export class Game {
       if (av.lv !== this.lv) av.root.visible = false;
     }
     this.updateMonsters(dt, t);
+    this.owner.update(dt, t);
     this.updateProps(dt);
     this.level?.update(dt, t);
     { const hp = this.controls.getHead(new THREE.Vector3()); this.level?.cull(hp.x, hp.z); }
@@ -1354,7 +1393,7 @@ export class Game {
       ctx.font = '12px monospace';
       const labels = ['CAM 1 YARD', 'CAM 2 SHED', 'CAM 3 BASEMENT', 'CAM 4 HALL', 'CAM 5 VAULT', 'CAM 6 ???'];
       ctx.fillText(labels[i], 4, 12);
-      if (i === 0 && s?.f && s.f.st !== 'sleeping') { ctx.fillStyle = '#ff4030'; ctx.fillRect(64 + s.f.x * 1.2, 30 + (s.f.z - 14) * 0.9, 5, 5); }
+      if (i === 0 && fredOut(s?.f) && (s.f.lv || 'surface') === 'surface') { ctx.fillStyle = '#ff4030'; ctx.fillRect(64 + s.f.x * 1.2, 30 + (s.f.z - 14) * 0.9, 5, 5); }
       if (i === 2 && s?.g?.lv === 'basement') { ctx.fillStyle = '#ffb040'; ctx.fillRect(64 + s.g.x * 3, 48 + s.g.z * 3, 4, 4); }
       if (i === 5) { ctx.fillStyle = Math.random() < 0.1 ? '#ffffff' : '#000'; ctx.fillRect(60, 30, 3, 50); ctx.fillText('NO SIGNAL', 34, 60); }
       mesh.userData.tex.needsUpdate = true;

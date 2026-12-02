@@ -2,6 +2,7 @@
 // All built facing -Z (the same way the camera looks at yaw 0).
 import * as THREE from 'three';
 import { colorMat, glowMat, mat, canvasTexture } from './textures.js';
+import { buildWeaponModel } from './weapons3d.js';
 import { buildItemModel } from './cosmetics.js';
 import { ITEM_MAP } from '/shared/catalog.js';
 import { ROLE_COLORS } from '/shared/roles.js';
@@ -17,7 +18,8 @@ function isLegPart(mesh, figure) {
 function makeHead(id = 0) {
   const g = new THREE.Group();
   const skin = skinMat();
-  const hairCols = [0x2a1a10, 0x4a3018, 0x111111, 0x7a5a30, 0x5a2a14, 0x9a8a70];
+  // hair colors kept clearly darker than skin, so the back of a head never reads as a face
+  const hairCols = [0x2a1a10, 0x4a3018, 0x111111, 0x6a4a24, 0x5a2a14, 0x3a2a1c, 0x7a5426, 0x1e1610];
   const hair = clothMat(hairCols[Math.abs(id) % hairCols.length], 'cloth');
   const skull = new THREE.Mesh(new THREE.SphereGeometry(0.145, 18, 14), skin);
   skull.scale.set(0.92, 1.08, 1.0);
@@ -50,11 +52,18 @@ function makeHead(id = 0) {
   const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.007, 0.01), clothMat(0x6a2a24, 'shiny'));
   mouth.position.set(0, -0.075, -0.135);
   g.add(mouth);
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.152, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hair);
-  cap.position.set(0, 0.012, 0.012);
-  cap.rotation.x = -0.18;
-  cap.scale.set(0.95, 1.05, 1.03);
+  // hair: the cap tilts BACK, so the hairline sits above the brows at the front and the hair
+  // covers the back of the head down to the neck (no bare "face" on the back of the head)
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.153, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hair);
+  cap.position.set(0, 0.014, 0.008);
+  cap.rotation.x = 0.58;
+  cap.scale.set(0.95, 1.06, 1.04);
   g.add(cap);
+  const back = new THREE.Mesh(new THREE.SphereGeometry(0.135, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), hair);
+  back.position.set(0, -0.02, 0.035);
+  back.rotation.x = 1.75;
+  back.scale.set(1.03, 1.02, 0.92);
+  g.add(back);
   return g;
 }
 
@@ -173,7 +182,10 @@ export class Avatar {
     this.handL = makeHand('left');
     this.handR = makeHand('right');
     this.root.add(this.handL, this.handR);
+    // same tool mount as the local VR hand (controls.js), so tools sit in the fist the same way
     this.toolSlot = new THREE.Group();
+    this.toolSlot.rotation.x = -0.6;
+    this.toolSlot.position.set(0, 0, -0.02);
     this.handR.add(this.toolSlot);
     this.tag = makeNameTag(info);
     this.root.add(this.tag);
@@ -192,6 +204,7 @@ export class Avatar {
 
   setInfo(info) {
     const changed = ['name', 'level', 'title', 'role', 'muted'].some((k) => info[k] !== undefined && info[k] !== this.info[k]);
+    const weaponChanged = info.weapon !== undefined && JSON.stringify(info.weapon) !== JSON.stringify(this.info.weapon);
     Object.assign(this.info, info);
     if (changed) {
       this.root.remove(this.tag);
@@ -201,6 +214,7 @@ export class Avatar {
       this.refreshRoleLabel();
     }
     if (info.equipped) this.setEquipped(info.equipped);
+    else if (weaponChanged) this.setEquipped(this.info.equipped || {});
   }
 
   refreshRoleLabel() {
@@ -259,14 +273,15 @@ export class Avatar {
     if (eq.hands) add(null, eq.hands);
     this.companion = add(this.companionSlot, eq.companion);
     if (eq.trail) this.trail = makeTrail(eq.trail, this.trailFx);
-    const tool = add(this.toolSlot, eq.tool);
-    if (tool) { tool.rotation.x = -0.3; }
+    // the Owner's custom weapon replaces whatever tool is equipped
+    if (this.info.weapon) this.toolSlot.add(buildWeaponModel(this.info.weapon));
+    else add(this.toolSlot, eq.tool);
     this.refreshRoleLabel();
     shadowAll(this.root);
   }
 
   setTarget(s) {
-    const jump = Math.hypot(s.x - this.state.x, s.z - this.state.z) > 3 || s.y !== this.state.y;
+    const jump = Math.hypot(s.x - this.state.x, s.z - this.state.z) > 3 || Math.abs(s.y - this.state.y) > 3.5;
     this.state = s;
     if (jump) Object.assign(this.cur, s);
   }
@@ -277,7 +292,7 @@ export class Avatar {
     const ox = c.x, oz = c.z;
     c.x = lerp(c.x, s.x, k);
     c.z = lerp(c.z, s.z, k);
-    c.y = s.y;
+    c.y = lerp(c.y, s.y, k);
     c.hh = lerp(c.hh, s.hh, k);
     c.yaw = angLerp(c.yaw, s.yaw, k);
     c.pitch = lerp(c.pitch, s.pitch, k);
@@ -312,14 +327,24 @@ export class Avatar {
     } else {
       const fwd = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), c.yaw);
       const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), c.yaw);
-      const hy = c.hh * 0.55;
-      // desktop players: relaxed left hand at the side, right hand holding the tool forward
-      this.handL.position.set(-right.x * 0.27 + fwd.x * (0.02 - swing * 0.12), hy - 0.02, -right.z * 0.27 + fwd.z * (0.02 - swing * 0.12));
-      this.handR.position.set(right.x * 0.24 + fwd.x * 0.32, hy + 0.27 + c.pitch * 0.25, right.z * 0.24 + fwd.z * 0.32);
-      this.handL.rotation.set(-1.25, c.yaw, 0, 'YXZ');
-      this.handR.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
-      this.handL.userData.setCurl(0.15, 0.1);
-      this.handR.userData.setCurl(0.85, 0.5);
+      // Desktop players. Hands are posed in controller grip space, like a VR player's would be:
+      // a relaxed hand hangs at the side with the thumb forward and the wrist above it; a hand
+      // holding a tool is held in front of the chest with the tool pointing where they look.
+      const sc = Math.max(0.6, Math.min(1.15, c.hh / 1.6));
+      const place = (hand, side, ahead, height) => hand.position.set(right.x * side * sc + fwd.x * ahead * sc, height * sc, right.z * side * sc + fwd.z * ahead * sc);
+      const holding = this.toolSlot.children.length > 0;
+      place(this.handL, -0.25, 0.03 - swing * 0.14, 0.86);
+      this.handL.rotation.set(0.12 + swing * 0.25, c.yaw, -0.08, 'YXZ');
+      this.handL.userData.setCurl(0.3, 0.25);
+      if (holding) {
+        place(this.handR, 0.2, 0.36, 1.2 + c.pitch * 0.22);
+        this.handR.rotation.set(c.pitch + 0.6, c.yaw, 0, 'YXZ');
+        this.handR.userData.setCurl(0.95, 0.65);
+      } else {
+        place(this.handR, 0.25, 0.03 + swing * 0.14, 0.86);
+        this.handR.rotation.set(0.12 - swing * 0.25, c.yaw, 0.08, 'YXZ');
+        this.handR.userData.setCurl(0.3, 0.25);
+      }
     }
     this.tag.position.set(0, c.hh + 0.42, 0);
     if (this.roleLabel) this.roleLabel.position.set(0, c.hh + 0.72 + Math.sin(t * 2) * 0.03, 0);

@@ -224,10 +224,6 @@ export const OUTFITS = {
     bodyM.scale.set(1, 1.25, 0.95);
     const belly = add(g, new THREE.SphereGeometry(0.21, 16, 12), CM(0xd0a8e8, 'fur'), 0, 1.06, -0.12);
     belly.scale.set(1, 1.2, 0.6);
-    for (const s of [-1, 1]) {
-      const arm = add(g, new THREE.CapsuleGeometry(0.075, 0.3, 4, 10), fur, s * 0.31, 1.18, 0, 0, 0, s * 0.35);
-      arm.castShadow = true;
-    }
     add(g, new THREE.SphereGeometry(0.07, 10, 8), CM(0xd0a8e8, 'fur'), 0, 0.82, 0.28);
     patch(g, 0.1, 0.1, CM(0xffd040, 'shiny'), 0.12, 1.32, 0.12, 0.01);
   }, { shell: true, legs: (L) => { const f = mesh(new THREE.SphereGeometry(0.1, 12, 9), CM(0x7a3ab0, 'fur'), 0, -0.02, -0.08); f.scale.set(1.0, 0.55, 1.7); L.foot.add(f); } }),
