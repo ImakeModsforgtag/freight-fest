@@ -44,6 +44,10 @@ export class OwnerSystem {
     this.hitCd = 0;
     this.tpCd = 0;
     this.fredShape = null; // id of whoever is shapeshifted into Fredrick (for voice pitch)
+    this.carrying = null; // player id Fredrick (you) is holding
+    this.carryHand = null; // 'left' | 'right' in VR
+    this.grabBusy = 0;
+    this.blasts = [];
     this.shapeAnim = { walk: 0, px: 0, pz: 0 };
     const marker = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.34, 32), new THREE.MeshBasicMaterial({ color: 0xc050ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
     marker.rotation.x = -Math.PI / 2;
@@ -349,7 +353,10 @@ export class OwnerSystem {
   hudTool() {
     if (!this.isOwner) return null;
     const vr = this.game.controls.vr, s = this.state;
-    if (s.shape === 'fredrick') return { name: 'FREDRICK CLAWS', hint: vr ? 'Swing a hand at a player' : 'Click: claw the player in front of you' };
+    if (s.shape === 'fredrick' && this.carrying != null) {
+      return { name: `HOLDING ${this.playerName(this.carrying).toUpperCase()}`, hint: vr ? 'Let go of grip: drop (swing to throw) · Trigger: EXPLODE' : 'Right click: drop · T: throw · Click: EXPLODE' };
+    }
+    if (s.shape === 'fredrick') return { name: 'FREDRICK', hint: vr ? 'Grip near someone: pick them up · Swing: claws' : 'Click: claws · Right click: pick up' };
     if (s.shape === 'gary') return { name: 'GARY: CLAWS + TP GUN', hint: vr ? 'Swing to claw · Right trigger: teleport' : 'Click: claw · Right click: teleport' };
     if (s.weapon) {
       const melee = WEAPON_KINDS[s.weapon.kind].melee;
@@ -368,6 +375,7 @@ export class OwnerSystem {
       this.clawSwipe(null);
       return true;
     }
+    if (s.shape === 'fredrick' && !ctrl && this.carrying != null) { this.explode(); return true; }
     if (s.shape) { if (!ctrl) this.clawSwipe(null); return true; }
     if (s.weapon) {
       const k = WEAPON_KINDS[s.weapon.kind];
@@ -378,11 +386,184 @@ export class OwnerSystem {
     return false;
   }
 
-  // Right click (desktop): Gary's TP gun.
+  // Right click (desktop): Gary's TP gun, or Fredrick picking up / putting down a player.
   onSecondary() {
-    if (!this.isOwner || this.state.shape !== 'gary') return false;
+    if (!this.isOwner) return false;
+    if (this.state.shape === 'fredrick') {
+      if (this.carrying != null) this.drop('drop');
+      else this.grabInFront();
+      return true;
+    }
+    if (this.state.shape !== 'gary') return false;
     this.fireTp(null);
     return true;
+  }
+
+  // ------------------------------------------------------------------ Fredrick: carry + explode
+  get isFredrick() {
+    return this.isOwner && this.state.shape === 'fredrick';
+  }
+
+  // The player whose body is closest to a VR hand (within reach), or null.
+  playerNearHand(c, reach = 0.8) {
+    const g = this.game;
+    const hand = g.controls.handPos(c);
+    let best = null, bd = reach;
+    for (const [id, av] of g.avatars) {
+      if (av.lv !== g.lv || !av.root.visible) continue;
+      const body = new THREE.Vector3(av.cur.x, av.cur.y + av.cur.hh * 0.55, av.cur.z);
+      const d = Math.min(hand.distanceTo(body), hand.distanceTo(body.clone().setY(av.cur.y + av.cur.hh - 0.1)));
+      if (d < bd) { bd = d; best = id; }
+    }
+    return best;
+  }
+
+  async grab(id, hand = null) {
+    if (performance.now() < this.grabBusy) return null;
+    this.grabBusy = performance.now() + 600;
+    this.carryHand = hand;
+    const r = await this.rpc('owner:grab', { targetId: id });
+    if (!r.ok) { this.game.hud.notify(r.error, 'danger'); return null; }
+    if (!r.grabbed && r.carrying == null) return null;
+    this.carrying = r.carrying;
+    return r;
+  }
+
+  grabInFront() {
+    const g = this.game;
+    const { origin, dir } = this.aim(null);
+    const t = g.controls.findTarget(origin, dir, { players: true, maxAngle: 40, range: 2.4 });
+    if (!t) return g.hud.notify('Nobody close enough to grab.', 'info');
+    this.grab(t.id);
+  }
+
+  drop(mode = 'drop') {
+    if (this.carrying == null) return;
+    this.rpc('owner:drop', { mode });
+  }
+
+  throwCarried() {
+    if (this.isFredrick && this.carrying != null) this.drop('throw');
+  }
+
+  async explode() {
+    const r = await this.rpc('owner:explode');
+    if (!r.ok) this.game.hud.notify(r.error, 'danger');
+  }
+
+  // VR grip near a player: pick them up (returns true so the grip doesn't also grab an object).
+  vrGrip(c) {
+    if (!this.isFredrick || this.carrying != null) return false;
+    if (performance.now() < this.grabBusy) return true;
+    const id = this.playerNearHand(c);
+    if (id == null) return false;
+    this.grab(id, c.side);
+    return true;
+  }
+
+  // Letting go of the grip that holds someone: drop them, or throw them if you were swinging.
+  vrGripRelease(c) {
+    if (!this.isFredrick || this.carrying == null || this.carryHand !== c.side) return false;
+    this.drop(this.game.controls.handVel[c.i] > 2.2 ? 'throw' : 'drop');
+    return true;
+  }
+
+  // Trigger while that hand's grip is held: EXPLODE whoever you're holding (or whoever you grab).
+  vrTrigger(c) {
+    if (!this.isFredrick) return false;
+    const grip = !!c.source?.gamepad?.buttons[1]?.pressed;
+    if (!grip) return false;
+    if (this.carrying != null) { this.explode(); return true; }
+    const id = this.playerNearHand(c);
+    if (id == null) return false;
+    this.grab(id, c.side).then((r) => { if (r) this.explode(); });
+    return true;
+  }
+
+  // Server said someone was picked up or let go.
+  onCarry(id, by) {
+    const me = this.game.profile.id;
+    if (by === me) {
+      this.carrying = id;
+      const c = this.carryHand && this.game.controls.ctrl.find((x) => x.side === this.carryHand);
+      // you already let go of the grip before the server answered: put them straight back down
+      if (c && this.game.controls.vr && !c.source?.gamepad?.buttons[1]?.pressed) this.drop('drop');
+    } else if (by == null && this.carrying === id) {
+      this.carrying = null;
+      this.carryHand = null;
+      const av = this.game.avatars.get(id);
+      if (av?.tag) av.tag.visible = true;
+    }
+  }
+
+  // Big fireball, smoke, a scorch mark on the floor and a boom that shakes everyone nearby.
+  explosionFx(fx) {
+    const g = this.game;
+    if (fx.lv !== g.lv) return;
+    const fl = LEVELS[fx.lv].floor;
+    const at = new THREE.Vector3(fx.x, fl + (fx.y || 1), fx.z);
+    const grp = new THREE.Group();
+    grp.position.copy(at);
+    // double sided so it still fills your view when it goes off right in front of you
+    const ball = (color, opacity, add) => new THREE.Mesh(new THREE.SphereGeometry(0.5, 20, 14), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending }));
+    const core = ball(0xfff0b0, 1, true), fire = ball(0xff6a10, 0.9, true), smoke = ball(0x221a16, 0.75, false);
+    core.material.toneMapped = fire.material.toneMapped = false;
+    grp.add(smoke, fire, core);
+    g.engine.scene.add(grp);
+    const scorch = new THREE.Mesh(new THREE.CircleGeometry(1.1, 28), new THREE.MeshBasicMaterial({ color: 0x0a0806, transparent: true, opacity: 0.75, depthWrite: false }));
+    scorch.rotation.x = -Math.PI / 2;
+    scorch.position.set(fx.x, fl + 0.012, fx.z);
+    g.engine.scene.add(scorch);
+    this.blasts.push({ grp, core, fire, smoke, scorch, t: 0 });
+    for (const k of ['gold', 'red', 'white', 'coins']) g.burstAt(k, at);
+    setTimeout(() => { g.burstAt('gold', at); g.burstAt('red', at.clone().add(new THREE.Vector3(0, 0.5, 0))); }, 120);
+    g.audio.play('explosion', { pos: at, volume: 1, refDistance: 7 });
+    const head = g.controls.getHead(new THREE.Vector3());
+    const d = head.distanceTo(at);
+    if (d < 16) g.effects.shake = Math.max(g.effects.shake, 1.3 * (1 - d / 16));
+  }
+
+  updateBlasts(dt) {
+    for (let i = this.blasts.length - 1; i >= 0; i--) {
+      const b = this.blasts[i];
+      b.t += dt;
+      const t = b.t;
+      const e = 1 - Math.exp(-t * 7);
+      b.core.scale.setScalar(0.4 + e * 2.4);
+      b.fire.scale.setScalar(0.6 + e * 4.4);
+      b.smoke.scale.setScalar(0.8 + (1 - Math.exp(-t * 2.2)) * 6);
+      b.smoke.position.y = t * 0.6;
+      b.core.material.opacity = Math.max(0, 1 - t / 0.5);
+      b.fire.material.opacity = Math.max(0, 0.9 * (1 - t / 1.1));
+      b.smoke.material.opacity = Math.max(0, 0.75 * (1 - t / 2.4));
+      b.scorch.material.opacity = Math.max(0, 0.75 * Math.min(1, (10 - t) / 3));
+      if (t > 2.5 && b.grp.parent) { b.grp.removeFromParent(); b.grp.traverse((m) => { if (m.isMesh) { m.geometry.dispose(); m.material.dispose(); } }); }
+      if (t > 10) { b.scorch.removeFromParent(); b.scorch.geometry.dispose(); b.scorch.material.dispose(); this.blasts.splice(i, 1); }
+    }
+  }
+
+  // On your own screen the person you carry stays glued to your hand (VR) or held down to the right
+  // (desktop, so they don't block your view). Everyone else sees the server's position.
+  holdCarriedLocally() {
+    const g = this.game, C = g.controls;
+    const av = this.carrying != null ? g.avatars.get(this.carrying) : null;
+    if (!av) return;
+    let x, y, z;
+    const hc = C.vr && this.carryHand ? C.ctrl.find((c) => c.side === this.carryHand && c.source) : null;
+    if (hc) {
+      const h = C.handPos(hc);
+      x = h.x; z = h.z; y = h.y - Math.max(1.0, av.cur.hh - 0.15);
+    } else {
+      const head = C.getHead(new THREE.Vector3()), yaw = C.cameraYaw();
+      x = head.x - Math.sin(yaw) * 1.15 + Math.cos(yaw) * 0.6;
+      z = head.z - Math.cos(yaw) * 1.15 - Math.sin(yaw) * 0.6;
+      y = LEVELS[g.lv].floor + 0.2;
+    }
+    if (av.tag) av.tag.visible = false; // their name tag would cover your whole view
+    av.state.x = av.cur.x = x;
+    av.state.z = av.cur.z = z;
+    av.state.y = av.cur.y = y;
+    av.root.position.set(x, y, z);
   }
 
   // A fast VR hand swing.
@@ -683,6 +864,28 @@ export class OwnerSystem {
         }
         return true;
       }
+      case 'explosion':
+        this.explosionFx(fx);
+        return true;
+      case 'grabbed': {
+        if (fx.lv !== g.lv) return true;
+        const at = new THREE.Vector3(fx.x, LEVELS[g.lv].floor + 1.4, fx.z);
+        g.burstAt('dark', at);
+        g.audio.play('growl', { pos: at, volume: 0.9, rate: 0.85, refDistance: 4 });
+        return true;
+      }
+      case 'dropped':
+      case 'thrown': {
+        if (fx.lv !== g.lv) return true;
+        const at = new THREE.Vector3(fx.to[0], LEVELS[g.lv].floor + 0.3, fx.to[1]);
+        if (fx.type === 'thrown') {
+          this.addLine(new THREE.Vector3(fx.from[0], LEVELS[g.lv].floor + 1.3, fx.from[1]), at.clone().setY(at.y + 0.5), 0xffffff, 0.3);
+          g.audio.play('whoosh', { pos: at, volume: 0.9, rate: 0.7 });
+        }
+        g.audio.play('step_wood', { pos: at, volume: 1, rate: 0.6, subtitle: false });
+        g.burstAt('white', at);
+        return true;
+      }
       case 'monster_switch':
         if (fx.id === me) { g.hud.bigText('SWITCHED!', '#ff4030', 1600); g.audio.play('growl', { volume: 0.9 }); }
         return true;
@@ -712,6 +915,8 @@ export class OwnerSystem {
 
   // ------------------------------------------------------------------ per frame
   onRoomState() {
+    this.carrying = null;
+    this.carryHand = null;
     this.state = { ...this.state, gorilla: false, hideName: false, shape: null, weapon: null };
     this.resetGorilla();
     this.applyShapeLocal();
@@ -736,6 +941,8 @@ export class OwnerSystem {
       if (sc.fan.visible) sc.fan.rotation.x = 0.22 + Math.sin(t * 5) * 0.3;
     }
     this.renderShapes(dt, t);
+    this.updateBlasts(dt);
+    if (this.carrying != null && this.isOwner) this.holdCarriedLocally();
     this.updateVoicePitch();
     if (!this.isOwner) return;
     if (this.menuOpen && this.menu) {

@@ -327,6 +327,7 @@ export class Game {
     n.on('event', (e) => this.onEvent(e));
     n.on('fx', (fx) => this.onFx(fx));
     n.on('caught', (c) => this.onCaught(c));
+    n.on('carry', (c) => this.onCarry(c));
     n.on('teleport', (d) => this.onTeleport(d));
     n.on('correct', (d) => { this.seq = d.seq; this.controls.setPosition(d.lv, d.x, d.z); });
     n.on('notify', ({ text, kind }) => this.hud.notify(text, kind));
@@ -408,7 +409,13 @@ export class Game {
     this.snapshot = s;
     const me = this.profile.id;
     for (const p of s.p) {
-      if (p[0] === me) { this.myFlags = p[7]; continue; }
+      if (p[0] === me) {
+        this.myFlags = p[7];
+        // Fredrick (the Owner) is carrying you: the server decides where you are
+        if (p[7] & 2048) this.controls.carried = { x: p[2], z: p[4], fy: p[10] || 0 };
+        else if (this.controls.carried) this.controls.carried = null;
+        continue;
+      }
       let av = this.avatars.get(p[0]);
       if (!av) continue;
       const lv = LV_NAMES[p[1]];
@@ -457,8 +464,33 @@ export class Game {
     }, d.reason === 'blink' ? 0 : 160);
   }
 
+  // Fredrick (the Owner's shapeshift) picked someone up or let go.
+  onCarry({ id, by }) {
+    this.owner.onCarry(id, by);
+    if (id !== this.profile.id) return;
+    if (by != null) {
+      this.held = null;
+      this.hud.bigText('FREDRICK GRABBED YOU!', '#ff4030', 1800);
+      this.audio.play('growl', { volume: 0.9 });
+      this.effects.shake = Math.max(this.effects.shake, 0.5);
+    } else this.controls.carried = null;
+  }
+
   onCaught({ id, monster }) {
+    const exploded = monster === 'owner_explode';
     monster = String(monster || '').includes('gary') ? 'gary' : 'fredrick';
+    if (id === this.profile.id && exploded) {
+      // blown up by Fredrick: a flash and a boom instead of a jumpscare
+      this.controls.carried = null;
+      this.hud.bigText('YOU EXPLODED!', '#ff7a30', 2200);
+      this.effects.shake = 1.4;
+      this.frozen = true;
+      if (this.ui.isOpen) this.ui.close();
+      setTimeout(() => this.fade(0.6), 1900);
+      setTimeout(() => { this.frozen = false; }, 2700);
+      return;
+    }
+    if (exploded) return; // everyone else gets the explosion effect from the 'fx' event
     if (id === this.profile.id) {
       if (settings.jumpscare !== false) {
         this.jumpscare.play(monster);
@@ -754,6 +786,7 @@ export class Game {
 
   vrTrigger(c) {
     if (this.ui.isOpen) return;
+    if (this.owner.vrTrigger(c)) return; // Fredrick: grip + trigger = explode
     const origin = c.ray.getWorldPosition(new THREE.Vector3());
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(c.ray.getWorldQuaternion(new THREE.Quaternion()));
     const t = this.controls.findTarget(origin, dir, { maxAngle: 14 });
@@ -765,6 +798,7 @@ export class Game {
   }
 
   vrGrab(c) {
+    if (this.owner.vrGrip(c)) return; // Fredrick: grab a player instead of an object
     const hand = this.controls.handPos(c);
     let best = null, bd = 0.45;
     for (const pr of Object.values(this.props)) {
@@ -789,6 +823,7 @@ export class Game {
   }
 
   vrRelease(c) {
+    if (this.owner.vrGripRelease(c)) return;
     if (!c.holding) return;
     const p = this.controls.handPos(c);
     const [cx, cz] = this.controls.collide(p.x, p.z, 0.1);

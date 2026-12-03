@@ -30,6 +30,7 @@ export class Controls {
     this.handVel = [0, 0];
     this.fy = 0; // height above the floor (Owner: Gorilla Movement)
     this.lift = 0; // extra eye height (Owner: Fredrick shapeshift is taller)
+    this.carried = null; // { x, z, fy } while Fredrick (the Owner) is carrying you
 
     const canvas = eng.renderer.domElement;
     document.addEventListener('keydown', (e) => this.onKey(e, true));
@@ -141,6 +142,7 @@ export class Controls {
     if (e.code === 'KeyF') g.useAbility();
     if (e.code === 'KeyM') g.toggleMic();
     if (e.code === 'KeyV') g.openMenu('voice', 'VOICE');
+    if (e.code === 'KeyT') g.owner?.throwCarried();
     if (e.code === 'KeyO') g.owner?.toggleMenu();
     if (e.code === 'Space') { e.preventDefault(); g.owner?.jump(); }
     if (e.code === 'Tab') { e.preventDefault(); g.openMenu('players'); }
@@ -273,6 +275,7 @@ export class Controls {
     this.applyHeight();
     if (this.vr) this.clampHands();
     if (!g.started || g.frozen) { this.moving = 0; return; }
+    if (this.carried) this.followCarry(dt);
     if (this.vr) { this.updateVR(dt); this.applyHeight(); this.clampHands(); } // again after the rig moved
     else this.updateDesktop(dt);
     this.vignette.material.opacity = this.vr && settings.vignette ? Math.min(0.85, Math.max(this.moving, this.turning) * 0.85) : 0;
@@ -283,8 +286,19 @@ export class Controls {
   applyHeight() {
     const L = LEVELS[this.game.lv];
     if (!L) return;
-    if (!this.game.owner?.state.gorilla) this.fy = 0;
+    if (!this.carried && !this.game.owner?.state.gorilla) this.fy = 0;
     this.engine.rig.position.y = L.floor + this.fy + (this.vr ? this.lift : 0);
+  }
+
+  // Being carried: glide to where the server says Fredrick is holding you (you can still look around).
+  followCarry(dt) {
+    const c = this.carried, rig = this.engine.rig;
+    const k = 1 - Math.exp(-dt * 12);
+    const head = this.getHead(new THREE.Vector3());
+    rig.position.x += (c.x - head.x) * k;
+    rig.position.z += (c.z - head.z) * k;
+    this.fy += (c.fy - this.fy) * k;
+    this.moving = 0;
   }
 
   updateDesktop(dt) {
@@ -293,7 +307,7 @@ export class Controls {
     eng.camera.position.set(0, eye, 0);
     eng.rig.rotation.y = this.yaw;
     eng.camera.rotation.set(this.pitch, 0, 0);
-    if (g.ui.isOpen) { this.moving = 0; return; }
+    if (g.ui.isOpen || this.carried) { if (!this.carried) this.moving = 0; return; }
     let fx = 0, fz = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fz -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fz += 1;
@@ -397,7 +411,7 @@ export class Controls {
     // locomotion: left stick
     const [lx, ly] = axes(left);
     const dead = 0.15;
-    if (Math.hypot(lx, ly) > dead && settings.locomotion === 'smooth') {
+    if (Math.hypot(lx, ly) > dead && settings.locomotion === 'smooth' && !this.carried) {
       const d = this.viewDir(new THREE.Vector3());
       d.y = 0;
       d.normalize();
@@ -410,7 +424,7 @@ export class Controls {
     // turning / teleport: right stick
     const [rx, ry] = axes(right);
     this.turning = 0;
-    if (settings.locomotion === 'teleport' && ry < -0.6) {
+    if (settings.locomotion === 'teleport' && ry < -0.6 && !this.carried) {
       this.aimTeleport(right);
     } else if (this.teleportAim) {
       this.finishTeleport();
@@ -424,14 +438,14 @@ export class Controls {
       this.turning = Math.abs(rx);
     }
     // teleport locomotion also lets the left stick move slowly for small adjustments
-    if (settings.locomotion === 'teleport' && Math.hypot(lx, ly) > 0.6) {
+    if (settings.locomotion === 'teleport' && Math.hypot(lx, ly) > 0.6 && !this.carried) {
       const d = this.viewDir(new THREE.Vector3()); d.y = 0; d.normalize();
       const r = new THREE.Vector3().crossVectors(d, UP);
       this.moveBy((d.x * -ly + r.x * lx) * 1.2 * dt, (d.z * -ly + r.z * lx) * 1.2 * dt);
     }
 
     // Owner: Gorilla Movement (push off the floor and walls with your hands)
-    if (g.owner?.state.gorilla && g.owner.isOwner) g.owner.gorillaVR(dt, [left, right]);
+    if (g.owner?.state.gorilla && g.owner.isOwner && !this.carried) g.owner.gorillaVR(dt, [left, right]);
 
     // keep the head out of walls when walking around the play space physically
     const head = this.getHead(new THREE.Vector3());

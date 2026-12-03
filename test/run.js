@@ -610,6 +610,61 @@ async function ownerTests(A, B, C) {
   const sb = await A.rpc('owner:shape', { shape: null });
   await sleep(300);
   check('Change back restores normal Owner and monsters', sb.ok && !(meIn(B, 0)[7] & 384) && B.snap.g.s === 1);
+
+  // Fredrick picks people up, carries them anywhere, throws them, and makes them explode
+  const ng = await A.rpc('owner:grab', { targetId: 1 });
+  const cg = await C.rpc('owner:grab', { targetId: 1 });
+  const ce = await C.rpc('owner:explode');
+  check('Only the Owner as Fredrick can pick people up or explode them', !ng.ok && /only fredrick/i.test(ng.error) && !cg.ok && !ce.ok, ng.error);
+  await A.walk([[-9.5, 7]]);
+  await openStaffDoor(A);
+  await A.walk([[-6.5, 7], [-4.5, 6.6]]);
+  await B.walk([[0, -1], [0, 4], [-3.4, 5.6]]);
+  await A.rpc('owner:shape', { shape: 'fredrick' });
+  A.lookAt(B.pos.x, B.pos.z);
+  await sleep(300);
+  B.events = [];
+  const gr = await A.rpc('owner:grab', { targetId: 1 });
+  const cev = await B.waitFor('carry', (d) => d.id === 1 && d.by === 0, 1500);
+  await sleep(250);
+  check('Fredrick picks Bob up', gr.ok && gr.grabbed && !!cev && (meIn(B, 1)?.[7] & 2048) && (meIn(B, 0)?.[7] & 4096), JSON.stringify(gr));
+  const held = meIn(C, 1);
+  check('Bob is held off the ground in front of Fredrick', held && held[10] > 0.5 && Math.hypot(held[2] - A.pos.x, held[4] - A.pos.z) < 1.0, JSON.stringify(held));
+  B.events = [];
+  B.pos.x += 3; B.pose();
+  await sleep(300);
+  const stillHeld = meIn(C, 1);
+  const bi = await B.rpc('interact', { id: 'hatch' });
+  check('A carried player cannot walk away or use anything', Math.hypot(stillHeld[2] - A.pos.x, stillHeld[4] - A.pos.z) < 1.0 && !B.events.some((e) => e.ev === 'correct') && !bi.ok && /holding you/i.test(bi.error), bi.error);
+  B.events = [];
+  const hatch = await A.rpc('interact', { id: 'hatch' });
+  const btp = await B.waitFor('teleport', (d) => d.reason === 'carry', 2000);
+  await sleep(300);
+  check('Carrying someone down the basement hatch brings them along', hatch.ok && !!btp && btp.lv === 'basement' && meIn(C, 1)?.[1] === 1 && (meIn(C, 1)?.[7] & 2048), JSON.stringify(btp));
+  await A.walk([[A.pos.x + 1.5, A.pos.z - 1.5]]);
+  await sleep(300);
+  const moved = meIn(C, 1);
+  check('The carried player moves with Fredrick', moved && Math.hypot(moved[2] - A.pos.x, moved[4] - A.pos.z) < 1.0, JSON.stringify(moved));
+  B.events = [];
+  const th = await A.rpc('owner:drop', { mode: 'throw' });
+  const thr = await B.waitFor('teleport', (d) => d.reason === 'throw', 1500);
+  await sleep(300);
+  check('Throw: Bob lands a few meters away and is free again', th.ok && th.dropped && !!thr && Math.hypot(thr.x - A.pos.x, thr.z - A.pos.z) > 1.5 && !(meIn(C, 1)?.[7] & 2048), JSON.stringify(thr));
+  await B.walk([[A.pos.x + 0.9, A.pos.z]]);
+  A.lookAt(B.pos.x, B.pos.z);
+  await sleep(700);
+  const gr2 = await A.rpc('owner:grab', { targetId: 1 });
+  B.events = [];
+  await sleep(300);
+  const ex = await A.rpc('owner:explode');
+  const boom = await B.waitFor('fx', (d) => d.type === 'explosion' && d.id === 1, 1500);
+  const died = await B.waitFor('caught', (d) => d.id === 1, 1500);
+  await sleep(300);
+  check('Grip + trigger: Bob explodes (boom for everyone, then he respawns)', gr2.grabbed && ex.ok && ex.exploded && !!boom && died?.monster === 'owner_explode' && !(meIn(C, 0)?.[7] & 4096), JSON.stringify(ex));
+  const ex2 = await A.rpc('owner:explode');
+  check('Nothing explodes when you are not holding anyone', ex2.ok && !ex2.exploded);
+  await A.rpc('owner:shape', { shape: null });
+  await sleep(3000);
 }
 
 async function phase2() {

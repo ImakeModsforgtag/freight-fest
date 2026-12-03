@@ -717,6 +717,9 @@ export function attachRpc(socket, o, manager) {
       },
     },
     'owner:claw': { perm: 'ownerMenu', cost: 0.25, fn: (a) => room().ownerClaw(owner(), a.targetId) },
+    'owner:grab': { perm: 'ownerMenu', cost: 0.5, fn: (a) => room().ownerGrab(owner(), a.targetId) },
+    'owner:drop': { perm: 'ownerMenu', cost: 0.5, fn: (a) => room().ownerDrop(owner(), str(a.mode, 8)) },
+    'owner:explode': { perm: 'ownerMenu', cost: 0.5, fn: () => room().ownerExplode(owner()) },
     'owner:tp': { perm: 'ownerMenu', cost: 0.5, fn: (a) => room().ownerTp(owner(), Number(a.x), Number(a.z)) },
   };
 

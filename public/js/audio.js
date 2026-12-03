@@ -9,6 +9,7 @@ const SUBTITLES = {
   boiler_bang: 'The boiler bangs', scream: 'A horrible scream', hoof: 'Hooves on dirt', power_down: 'The power cuts out',
   music_box: 'A music box starts playing', door_rattle: 'The door rattles', denied: 'ACCESS DENIED buzzer',
   swing_creak: 'A rusty swing creaks', watcher_drone: 'A low hum', distant: 'Something moves in the distance',
+  explosion: 'A huge explosion',
 };
 
 function noise() { return Math.random() * 2 - 1; }
@@ -111,6 +112,14 @@ export class AudioSystem {
       case 'click': return mk(0.05, (t) => noise() * env(t, 0.001, 0.008) * 0.5);
       case 'chime': return mk(1.2, (t) => { let v = 0; [523, 659, 784, 1047].forEach((f, k) => { const t0 = k * 0.1; if (t > t0) v += Math.sin(2 * Math.PI * f * (t - t0)) * Math.exp(-(t - t0) * 3); }); return v * 0.25; });
       case 'fanfare': return mk(1.6, (t) => { let v = 0; [392, 523, 659, 784, 1047].forEach((f, k) => { const t0 = k * 0.12; if (t > t0) v += (((f * (t - t0)) % 1) * 2 - 1) * 0.3 * Math.exp(-(t - t0) * 2); }); return v * 0.3; });
+      // Owner's Fredrick explosion: sharp crack, then a falling, rumbling boom
+      case 'explosion': return mk(2.6, (t, i, s) => {
+        const crack = noise() * env(t, 0.001, 0.035) * 1.4;
+        const body = lp(s, noise(), 0.012 + 0.3 * Math.exp(-t * 4)) * 3.2 * env(t, 0.004, 0.55);
+        const rumble = lp(s, noise(), 0.006, 'lp2') * 6 * env(t, 0.02, 0.9);
+        const thump = Math.sin(2 * Math.PI * (55 - t * 18) * t) * env(t, 0.003, 0.35) * 0.9;
+        return Math.max(-1, Math.min(1, crack + body + rumble + thump));
+      });
       case 'boiler_bang': return mk(1.2, (t, i, s) => (lp(s, noise(), 0.03) * 3 + Math.sin(2 * Math.PI * 45 * t) * 0.8) * env(t, 0.003, 0.25));
       case 'boiler_loop': return mk(6, (t, i, s) => (lp(s, noise(), 0.01) * 1.2 + Math.sin(2 * Math.PI * 38 * t) * 0.15) * (0.7 + 0.3 * Math.sin(t * 2.1)));
       case 'power_down': return mk(1.6, (t) => Math.sin(2 * Math.PI * (120 - t * 60) * t) * (1 - t / 1.6) * 0.5);

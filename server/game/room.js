@@ -106,6 +106,7 @@ export class Room {
       cd: {}, rejects: 0, lastCorrect: 0, noiseAt: 0, keypadTries: [], joinedAt: now(),
       // owner powers (only ever set for the Owner, checked on the server)
       shape: null, gorilla: false, fy: 0, hideName: false, ownerWeapon: null, weaponEffect: 'knockback', frozenUntil: 0,
+      carrying: null, carriedBy: null, // Fredrick shapeshift: picking players up
     };
     Object.defineProperties(p, {
       role: { get: () => o.role },
@@ -127,6 +128,7 @@ export class Room {
     if (!p) return;
     this.releaseProps(p);
     this.releaseShape(p);
+    if (p.carriedBy != null) { const c = this.players.get(p.carriedBy); if (c) this.releaseCarry(c, 'drop'); }
     for (const m of [this.gary, this.fredrick]) if (m.ctl.target === id) m.ctl.target = null;
     this.players.delete(id);
     p.o.socket?.leave(this.channel);
@@ -142,6 +144,7 @@ export class Room {
     p.awaySince = now();
     this.releaseProps(p);
     this.releaseShape(p);
+    if (p.carriedBy != null) { const c = this.players.get(p.carriedBy); if (c) this.releaseCarry(c, 'drop'); }
     this.emit('player:away', { id });
   }
 
@@ -167,6 +170,7 @@ export class Room {
 
   // ---------- owner powers ----------
   releaseShape(p) {
+    if (p.carrying != null) this.releaseCarry(p, 'drop');
     if (p.shape === 'fredrick') this.fredrick.possess(false);
     if (p.shape === 'gary') this.gary.possess(false);
     p.shape = null;
@@ -186,6 +190,91 @@ export class Room {
     this.emit('fx', { type: 'shapeshift', id: p.id, shape: p.shape, x: p.x, z: p.z, lv: p.lv });
   }
 
+  // ---------- Fredrick shapeshift: pick a player up and carry them anywhere ----------
+  // While carried, the server moves them with Fredrick every tick (their own movement is ignored),
+  // they follow him up ladders and through hatches, and restricted rooms don't throw them out
+  // until they are put down.
+  ownerGrab(p, targetId) {
+    if (p.shape !== 'fredrick') throw new UserError('Only Fredrick can pick people up.');
+    if (p.carrying != null) return { carrying: p.carrying };
+    const t = now();
+    if ((p.cd.grab || 0) > t) return { grabbed: false };
+    p.cd.grab = t + 500;
+    const v = this.players.get(Number(targetId));
+    if (!v || v === p || v.lv !== p.lv || v.away || v.caught || v.shape || v.carriedBy != null) return { grabbed: false };
+    if (Math.hypot(v.x - p.x, v.z - p.z) > 2.6) return { grabbed: false };
+    if (this.moveBlocked(p.lv, p.x, p.z, v.x, v.z)) return { grabbed: false };
+    this.releaseProps(v);
+    p.carrying = v.id;
+    v.carriedBy = p.id;
+    v.frozenUntil = 0;
+    this.placeCarried(p, v);
+    this.emit('carry', { id: v.id, by: p.id });
+    this.emit('fx', { type: 'grabbed', id: v.id, by: p.id, lv: p.lv, x: r2(v.x), z: r2(v.z) });
+    store.logStaff(p.id, 'owner_carry', v.id, { room: this.code }).catch(() => {});
+    return { grabbed: true, carrying: v.id };
+  }
+
+  ownerDrop(p, mode) {
+    if (p.carrying == null) return { dropped: false };
+    this.releaseCarry(p, mode === 'throw' ? 'throw' : 'drop');
+    return { dropped: true };
+  }
+
+  // Grip + trigger while holding someone: they explode (a big boom, then they respawn like any catch).
+  ownerExplode(p) {
+    if (p.shape !== 'fredrick') throw new UserError('Only Fredrick can do that.');
+    if (p.carrying == null) return { exploded: false };
+    const t = now();
+    if ((p.cd.boom || 0) > t) return { exploded: false };
+    p.cd.boom = t + 1200;
+    const v = this.players.get(p.carrying);
+    p.carrying = null;
+    if (!v) return { exploded: false };
+    const at = { lv: v.lv, x: v.x, z: v.z, y: (v.fy || 0) + v.hh * 0.6 };
+    v.carriedBy = null;
+    v.fy = 0;
+    this.emit('carry', { id: v.id, by: null });
+    this.emit('fx', { type: 'explosion', id: v.id, by: p.id, lv: at.lv, x: r2(at.x), y: r2(at.y), z: r2(at.z) });
+    const hit = this.catchPlayer(v, 'owner_explode');
+    store.logStaff(p.id, 'owner_explode', v.id, { room: this.code }).catch(() => {});
+    return { exploded: hit, id: v.id };
+  }
+
+  // Held up in front of Fredrick at chest height, never pushed through a wall.
+  placeCarried(c, v) {
+    const nx = -Math.sin(c.yaw), nz = -Math.cos(c.yaw), d = 0.65;
+    const f = reachFraction(c.lv, c.x, c.z, c.x + nx * d, c.z + nz * d, this.doors, 0.25);
+    const k = Math.max(0, Math.min(1, f) - 0.05);
+    v.lv = c.lv;
+    v.x = c.x + nx * d * k;
+    v.z = c.z + nz * d * k;
+    v.fy = 0.75;
+    v.speed = c.speed;
+  }
+
+  releaseCarry(c, mode = 'drop') {
+    const v = this.players.get(c.carrying);
+    c.carrying = null;
+    if (!v) return;
+    v.carriedBy = null;
+    v.fy = 0;
+    v.droppedAt = now();
+    this.emit('carry', { id: v.id, by: null });
+    if (v.away) return;
+    const from = { x: v.x, z: v.z };
+    let dest = { lv: v.lv, x: v.x, z: v.z };
+    if (mode === 'throw') {
+      const nx = -Math.sin(c.yaw), nz = -Math.cos(c.yaw), d = 5;
+      const f = reachFraction(v.lv, v.x, v.z, v.x + nx * d, v.z + nz * d, this.doors, 0.35);
+      const k = Math.max(0, Math.min(1, f) - 0.04);
+      dest = { lv: v.lv, x: v.x + nx * d * k, z: v.z + nz * d * k };
+    }
+    if (!zoneAt(dest.lv, dest.x, dest.z, 0.35)) dest = { lv: c.lv, x: c.x, z: c.z };
+    this.emit('fx', { type: mode === 'throw' ? 'thrown' : 'dropped', id: v.id, by: c.id, lv: dest.lv, from: [r2(from.x), r2(from.z)], to: [r2(dest.x), r2(dest.z)] });
+    this.teleport(v, dest, mode);
+  }
+
   // Claws while shapeshifted: a swipe that catches whoever is right in front of you.
   ownerClaw(p, targetId) {
     if (!p.shape) throw new UserError('Shapeshift first.');
@@ -196,7 +285,8 @@ export class Room {
     const v = this.players.get(Number(targetId));
     if (!v || v === p || v.lv !== p.lv || v.away || v.caught) return { hit: false };
     if (Math.hypot(v.x - p.x, v.z - p.z) > 2.4) return { hit: false };
-    if (this.moveBlocked(p.lv, p.x, p.z, v.x, v.z)) return { hit: false };
+    if (v.carriedBy == null && this.moveBlocked(p.lv, p.x, p.z, v.x, v.z)) return { hit: false };
+    if (v.carriedBy === p.id) this.releaseCarry(p, 'drop');
     const hit = this.catchPlayer(v, 'owner_' + p.shape);
     if (hit) store.logStaff(p.id, 'owner_claw', v.id, { room: this.code, shape: p.shape }).catch(() => {});
     return { hit };
@@ -383,6 +473,7 @@ export class Room {
     const t = now();
     if (p.caught || p.away || p.caughtUntil > t) return false;
     if (p.shape && !monster.startsWith('owner')) return false; // monsters leave their own kind alone
+    if (p.carriedBy != null && !monster.startsWith('owner')) return false; // already in Fredrick's hands
     if (p.shieldUntil > t) {
       this.emit('fx', { type: 'shield_block', id: p.id, monster });
       return false;
@@ -405,6 +496,13 @@ export class Room {
   }
 
   teleport(p, dest, reason = 'teleport') {
+    if (p.carriedBy != null && reason !== 'carry') {
+      const c = this.players.get(p.carriedBy);
+      p.carriedBy = null;
+      p.fy = 0;
+      if (c) c.carrying = null;
+      this.emit('carry', { id: p.id, by: null });
+    }
     this.releaseProps(p);
     p.lv = dest.lv;
     p.x = dest.x;
@@ -415,6 +513,12 @@ export class Room {
     p.speed = 0;
     p.zone = null;
     hub.toPlayer(p.id, 'teleport', { lv: p.lv, x: p.x, z: p.z, yaw: dest.yaw ?? null, seq: p.tpSeq, reason });
+    // Fredrick going up a ladder or through a hatch brings whoever he is holding
+    if (p.carrying != null && reason !== 'carry') {
+      const v = this.players.get(p.carrying);
+      if (v && !v.away) { this.placeCarried(p, v); this.teleport(v, { lv: v.lv, x: v.x, z: v.z }, 'carry'); v.fy = 0.75; }
+      else p.carrying = null;
+    }
   }
 
   // ---------- movement ----------
@@ -444,15 +548,17 @@ export class Room {
     p.hh = Math.max(0.4, Math.min(p.shape === 'fredrick' ? 2.95 : 2.2, hh));
     const L = LEVELS[p.lv];
     const fy = num(d.fy);
-    p.fy = p.gorilla && !Number.isNaN(fy) ? Math.max(0, Math.min(L.ceil - L.floor - 0.8, fy)) : 0;
+    const carried = p.carriedBy != null;
+    if (!carried) p.fy = p.gorilla && !Number.isNaN(fy) ? Math.max(0, Math.min(L.ceil - L.floor - 0.8, fy)) : 0;
     p.vr = !!d.vr;
     p.fl = !!d.fl;
     if (p.caught) return;
-    if (p.frozenUntil > t) { // frozen by the Owner's weapon
+    if (!carried && p.frozenUntil > t) { // frozen by the Owner's weapon
       if (Math.hypot(x - p.x, z - p.z) > 0.05) { p.needsCorrect = true; if (t - p.lastCorrect > 150) this.sendCorrection(p); }
       return;
     }
 
+    if (!carried) {
     const dist = Math.hypot(x - p.x, z - p.z);
     const maxSpeed = p.gorilla ? 15 : MAX_SPEED;
     let valid = true;
@@ -477,12 +583,13 @@ export class Room {
       p.needsCorrect = true;
       if (t - p.lastCorrect > 150) this.sendCorrection(p);
     }
+    } // (carried players skip all of the movement above)
 
     const hand = (h) => {
       // [x, y, z, qx, qy, qz, qw] plus optional [grip, trigger] finger curl (0..1)
       if (!Array.isArray(h) || (h.length !== 7 && h.length !== 9) || !h.every((v) => Number.isFinite(v))) return null;
       const L = LEVELS[p.lv];
-      const hy = L.floor + p.hh;
+      const hy = L.floor + (p.fy || 0) + p.hh;
       if (Math.hypot(h[0] - p.x, h[1] - hy, h[2] - p.z) > 1.8) return null;
       const out = h.slice(0, 7);
       // hands can't reach through walls, windows or closed doors, or below the floor / above the ceiling
@@ -512,7 +619,8 @@ export class Room {
   updateZone(p) {
     const z = zoneAt(p.lv, p.x, p.z, 0.3);
     if (z && z.restrict && (rank(p.role) < rank(z.restrict) || (z.id === 'owner_room' && !isOwner(p.id, p.role)))) {
-      markMod(p.o, 'restricted');
+      // (not their fault if Fredrick just put them down in there)
+      if (!(p.droppedAt && now() - p.droppedAt < 3000)) markMod(p.o, 'restricted');
       const dest = z.id === 'owner_room' ? TELEPORTS.owner_eject : z.id === 'vault_room' && rank(p.role) >= rank('STAFF') ? TELEPORTS.vault_eject : TELEPORTS.staff_eject;
       this.teleport(p, dest, 'denied');
       this.emit('fx', { type: 'access_denied', id: p.id });
@@ -612,6 +720,7 @@ export class Room {
     const it = this.resolveInteractable(id);
     if (!it) return fail('Nothing to interact with.');
     if (p.caught) return fail('...');
+    if (p.carriedBy != null) return fail('Fredrick is holding you! You can\'t reach anything.');
     if (it.lv !== p.lv || Math.hypot(p.x - it.x, p.z - it.z) > it.r + 0.75) return fail('You are too far away.');
 
     switch (it.kind) {
@@ -949,6 +1058,8 @@ export class Room {
       if (p.shape) flags |= SHAPE_FLAG[p.shape];
       if (p.gorilla) flags |= 512;
       if (p.frozenUntil > t) flags |= 1024;
+      if (p.carriedBy != null) flags |= 2048;
+      if (p.carrying != null) flags |= 4096;
       ps.push([p.id, LV_INDEX[p.lv], r2(p.x), r2(p.hh), r2(p.z), r2(p.yaw), r2(p.pitch), flags,
         p.lh ? p.lh.map(r3) : 0, p.rh ? p.rh.map(r3) : 0, r2(p.fy)]);
     }
@@ -970,6 +1081,12 @@ export class Room {
       if (p.away) continue;
       p.invisible = p.invisibleUntil > t;
       p.caught = p.caughtUntil > t;
+      if (p.carrying != null) {
+        const v = this.players.get(p.carrying);
+        if (!v || v.away || v.carriedBy !== p.id) { p.carrying = null; if (v) { v.carriedBy = null; v.fy = 0; } }
+        else this.placeCarried(p, v);
+      }
+      if (p.carriedBy != null) { p.needsCorrect = false; continue; } // Fredrick is holding them
       if (p.needsCorrect && t - p.lastCorrect > 150) this.sendCorrection(p);
       this.updateZone(p);
     }

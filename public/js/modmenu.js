@@ -565,12 +565,12 @@ export class ModMenu {
     const o = this.owner, sh = o.state.shape;
     y = this.section('SHAPESHIFTER', y);
     y = this.btn('sf', 'Fredrick', y, () => o.shapeshift(sh === 'fredrick' ? null : 'fredrick'), { value: sh === 'fredrick' ? 'ACTIVE' : 'BECOME', valueColor: sh === 'fredrick' ? RED : GREEN, h: 74, size: 26, active: sh === 'fredrick' });
-    y = this.note('Taller, deep voice (everyone else sounds tiny). Kill players with your claws.', y);
+    y = this.note(o.game.controls.vr ? 'Taller, deep voice (everyone else sounds tiny). Claws kill. Grip someone to pick them up and carry them anywhere; trigger while holding makes them EXPLODE.' : 'Taller, deep voice (everyone else sounds tiny). Claws kill. Right click picks someone up (carry them anywhere, T throws); click while holding makes them EXPLODE.', y);
     y = this.btn('sg', 'Gary', y, () => o.shapeshift(sh === 'gary' ? null : 'gary'), { value: sh === 'gary' ? 'ACTIVE' : 'BECOME', valueColor: sh === 'gary' ? RED : GREEN, h: 74, size: 26, active: sh === 'gary' });
     y = this.note('Normal size and voice. Claws, plus a TP gun that teleports you to where you aim.', y);
     if (sh) y = this.btn('sb', 'Change Back', y, () => o.shapeshift(null), { accent: BLUE });
     const vr = o.game.controls.vr;
-    this.note(vr ? 'Claws: swing a hand at someone. TP gun: right trigger.' : 'Claws: left click. TP gun (Gary): right click.', y);
+    this.note(vr ? 'Claws: swing a hand at someone. Gary TP gun: right trigger.' : 'Claws: left click. Right click: Fredrick grabs, Gary fires the TP gun.', y);
     this.footer();
   }
 }

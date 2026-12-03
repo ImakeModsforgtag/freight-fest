@@ -46,7 +46,7 @@ A browser based VR multiplayer horror game. Desktop browsers and Meta Quest 3 (W
 - **SETTINGS:** Audio levels, Mute (your mic, other voices, game sound), Name (change it or hide it as "???"), Cosmetics (unlock every item), Jumpscare on/off.
 - **MONSTER CONTROL:** for Gary or Fredrick: Target (Player), Freeze, Blind (cannot see players), RUN (faster and opens doors), Switch (trade places with a player).
 - **CUSTOM WEAPONS:** Build Weapons (sword, katana, axe, war hammer, scythe, pistol, rifle, plasma blaster; size, color, glow, name; armory of 8), Choose Weapon (yours plus 4 presets), Weapon Effect (Knockback, Freeze, Banish, Confetti). Any weapon stuns monsters.
-- **SHAPESHIFTER:** become Fredrick (taller, deep voice while everyone else sounds tiny, kill with your claws) or Gary (claws plus a TP gun). The real monster steps aside while you wear its shape.
+- **SHAPESHIFTER:** become Fredrick (taller, deep voice while everyone else sounds tiny, kill with your claws) or Gary (claws plus a TP gun). The real monster steps aside while you wear its shape. As Fredrick you can **pick players up and carry them anywhere** (up ladders and through hatches too): in VR grip near them, let go to drop, or swing and let go to throw; on desktop right click to grab or drop and T to throw. Press **grip + trigger** (desktop: click) while holding someone and they **explode**, then respawn like any catch.
 Every OWNER action is re-checked on the server (ID 0 and the OWNER role from the database), validated (range, line of sight, cooldowns) and written to the staff log.
 
 **Security:** the server decides everything important. Clients cannot give themselves coins, XP, roles, items or IDs, cannot spawn monsters, cannot kick, cannot open the vault, cannot walk through walls or closed doors (movement is validated against the same map the client uses), and every request is permission checked, validated and rate limited. Passwords are hashed with bcrypt. Logins use secure httpOnly session cookies stored in PostgreSQL.
@@ -152,7 +152,7 @@ Every time the server starts it runs `server/migrations/*.sql` in order, each ex
 | Mute mic | M | Click left stick |
 | Voice chat + voice changer | V | Menu (X or Y) → Voice |
 | OWNER menu (ID 0, after the console) | O | Click right stick (point with the right controller, trigger to press) |
-| OWNER powers | Left click: weapon or claws, Right click: Gary's TP gun, Space: Gorilla jump | Swing a hand: blade or claws, Right trigger: gun or TP gun, push floors and walls: Gorilla Movement |
+| OWNER powers | Left click: weapon or claws (Fredrick holding someone: explode), Right click: Fredrick grab/drop or Gary's TP gun, T: throw, Space: Gorilla jump | Swing a hand: blade or claws, Right trigger: gun or TP gun, Fredrick: grip a player to carry, grip + trigger to explode, push floors and walls: Gorilla Movement |
 
 Comfort options (Menu → Settings): smooth or teleport locomotion, snap or smooth turning, snap angle, turn speed, movement speed, comfort vignette, subtitles, brightness, graphics quality (Low is the Quest default).
 
