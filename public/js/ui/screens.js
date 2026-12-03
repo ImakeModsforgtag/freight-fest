@@ -8,6 +8,7 @@ import { ROLE_COLORS, can, rank, ASSIGNABLE_ROLES } from '/shared/roles.js';
 import { ZONES, FREDRICK_SPOTS, GARY_REVENGE_SPOTS } from '/shared/world.js';
 import { settings, saveSettings } from '../settings.js';
 import { crayonDrawing } from '../textures.js';
+import { VOICE_FX } from '../voicefx.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const ago = (t) => {
@@ -84,6 +85,14 @@ export class MenuScreen {
 
   onOpen() {
     this.load(this.tab);
+    // the Voice tab has a live microphone meter
+    clearInterval(this.timer);
+    this.timer = setInterval(() => { if (this.tab === 'voice') this.ui?.refresh(); }, 100);
+  }
+
+  onClose() {
+    clearInterval(this.timer);
+    this.game.voice?.setMonitor(false);
   }
 
   async load(tab) {
@@ -96,6 +105,7 @@ export class MenuScreen {
   }
 
   setTab(t) {
+    if (t !== 'voice') this.game.voice?.setMonitor(false);
     this.tab = t;
     this.msg = '';
     this.load(t);
@@ -106,7 +116,7 @@ export class MenuScreen {
     const p = this.game.profile;
     header(ui, this.title, p ? `${p.displayName}  ·  ID ${p.id}  ·  Level ${p.level}  ·  ${fmt(p.coins)} gold` : '');
     tabs(ui, [['play', 'Rooms'], ['friends', 'Friends'], ['profile', 'Profile'], ['inventory', 'Inventory'], ['shop', 'Shop'],
-      ['achievements', 'Achievements'], ['leaderboard', 'Leaderboard'], ['players', 'Report'], ['settings', 'Settings']], this.tab, (t) => this.setTab(t));
+      ['achievements', 'Achievements'], ['leaderboard', 'Leaderboard'], ['players', 'Report'], ['voice', 'Voice'], ['settings', 'Settings']], this.tab, (t) => this.setTab(t));
     const fn = this['draw_' + this.tab];
     if (fn) fn.call(this, ui, p);
     message(ui, this);
@@ -358,6 +368,55 @@ export class MenuScreen {
     });
   }
 
+  // ---------- VOICE CHAT + VOICE CHANGER ----------
+  draw_voice(ui) {
+    const g = this.game, v = g.voice, s = settings;
+    const on = !!v?.enabled;
+    // left: voice chat
+    ui.rect(40, 165, 620, 560, C.panel);
+    ui.text('VOICE CHAT', 60, 198, { size: 16, color: C.dim, bold: true });
+    ui.text(on ? (v.serverMuted ? 'ON  ·  muted by staff' : v.muted ? 'ON  ·  your mic is muted' : 'ON  ·  others can hear you') : 'OFF', 60, 238, { size: 26, bold: true, color: on && !v.muted && !v.serverMuted ? C.good : on ? C.accent2 : C.dim });
+    ui.button('vc:toggle', on ? 'TURN OFF' : 'TURN ON VOICE CHAT', 60, 256, on ? 170 : 300, 50, async () => {
+      s.voiceChat = !on;
+      saveSettings();
+      await v.setEnabled(!on);
+      ui.refresh();
+    }, { color: on ? '#3a1410' : C.accent, size: 18 });
+    if (on) ui.button('vc:mute', v.muted ? 'UNMUTE MIC' : 'MUTE MIC', 240, 256, 170, 50, () => { g.toggleMic(); ui.refresh(); }, { active: v.muted, size: 18 });
+    // live level meter (what everyone else hears)
+    ui.text('Your microphone', 60, 346, { size: 18, color: C.dim });
+    ui.rect(60, 358, 540, 22, '#0e0b08', 8);
+    const lv = on ? v.myLevel : 0;
+    if (lv > 0.01) ui.rect(60, 358, 540 * lv, 22, lv > 0.85 ? '#ff6040' : lv > 0.6 ? '#ffc040' : '#60d080', 8);
+    if (!on) ui.text('Turn voice chat on to test your mic.', 70, 375, { size: 15, color: C.faint });
+    // hear myself
+    const mon = !!v?.monitoring;
+    ui.text('Hear myself', 60, 428, { size: 20 });
+    ui.button('vc:mon', mon ? 'ON' : 'OFF', 310, 402, 90, 38, () => { v.setMonitor(!mon); ui.refresh(); }, { active: mon, size: 16, disabled: !on });
+    ui.text('Wear headphones to avoid echo.', 410, 428, { size: 14, color: C.faint, maxW: 200 });
+    // fine tuning
+    slider(ui, 'vpitch', 'Pitch', 50, 456, s.voicePitch, -8, 8, 1, (val) => { v.setVoiceFx(v.fx, val, s.voiceMix); ui.refresh(); }, (val) => (val > 0 ? '+' : '') + val);
+    slider(ui, 'vmix', 'Effect strength', 50, 504, s.voiceMix, 0, 1, 0.1, (val) => { v.setVoiceFx(v.fx, s.voicePitch, val); ui.refresh(); });
+    ui.wrap('Everyone in your room hears your changed voice. Voices are positional, so players sound louder when they are close. A speaker icon shows over whoever is talking.', 60, 578, 540, { size: 16, color: C.dim, lineH: 22 });
+    ui.text(g.controls?.vr ? 'Click the left stick to mute.' : 'Press M to mute, V to open this page.', 60, 700, { size: 16, color: C.faint });
+    // right: voice changer
+    ui.rect(676, 165, 564, 560, C.panel);
+    ui.text('VOICE CHANGER', 696, 198, { size: 16, color: C.dim, bold: true });
+    const cur = v?.fx || 'normal';
+    VOICE_FX.forEach((fx, i) => {
+      const x = 690 + (i % 3) * 180, y = 214 + Math.floor(i / 3) * 124;
+      const act = cur === fx.id;
+      ui.button('fx:' + fx.id, '', x, y, 172, 112, () => {
+        v.setVoiceFx(fx.id);
+        this.msg = on ? `Voice: ${fx.name}` : `${fx.name} is ready. Turn on voice chat to use it.`;
+        this.msgKind = 'good';
+        ui.refresh();
+      }, { active: act });
+      ui.text(fx.name, x + 86, y + 46, { size: 21, bold: true, align: 'center', maxW: 160, color: act ? '#1a120a' : C.text });
+      ui.text(fx.desc, x + 86, y + 76, { size: 14, align: 'center', maxW: 160, color: act ? '#2a1e12' : C.dim });
+    });
+  }
+
   // ---------- SETTINGS ----------
   draw_settings(ui) {
     const s = settings;
@@ -377,8 +436,9 @@ export class MenuScreen {
     slider(ui, 'mouse', 'Mouse sensitivity', 40, y, s.mouseSens, 0.3, 2.5, 0.1, (v) => set('mouseSens', v), (v) => v.toFixed(1)); y += 48;
     choice(ui, 'subs', 'Subtitles', 700, 160, [[true, 'On'], [false, 'Off']], s.subtitles, (v) => set('subtitles', v));
     choice(ui, 'vig', 'Comfort vignette', 700, 208, [[true, 'On'], [false, 'Off']], s.vignette, (v) => set('vignette', v));
-    choice(ui, 'vc', 'Voice chat (mic)', 700, 256, [[true, 'On'], [false, 'Off']], s.voiceChat, (v) => { set('voiceChat', v); this.game.voice?.setEnabled(v); });
-    ui.text('Voice chat is positional: players sound louder when close.', 700, 330, { size: 16, color: C.faint });
+    choice(ui, 'vc', 'Voice chat (mic)', 700, 256, [[true, 'On'], [false, 'Off']], !!this.game.voice?.enabled, (v) => { set('voiceChat', v); this.game.voice?.setEnabled(v).then(() => ui.refresh()); });
+    ui.button('vcfx', 'VOICE CHANGER', 950, 300, 200, 40, () => this.setTab('voice'), { size: 16 });
+    ui.text('Voice chat is positional: players sound louder when close.', 700, 362, { size: 16, color: C.faint });
     ui.text('VR: left stick move, right stick turn, grip grab, trigger interact/use,', 700, 380, { size: 16, color: C.dim });
     ui.text('A = switch tool, B = armor ability, X or Y = menu.', 700, 404, { size: 16, color: C.dim });
     ui.text('Desktop: WASD, mouse, E interact, click use, Q/1-9 tools, F ability, M mute.', 700, 436, { size: 16, color: C.dim });

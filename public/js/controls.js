@@ -140,6 +140,7 @@ export class Controls {
     if (e.code === 'KeyG') g.dropHeld();
     if (e.code === 'KeyF') g.useAbility();
     if (e.code === 'KeyM') g.toggleMic();
+    if (e.code === 'KeyV') g.openMenu('voice', 'VOICE');
     if (e.code === 'KeyO') g.owner?.toggleMenu();
     if (e.code === 'Space') { e.preventDefault(); g.owner?.jump(); }
     if (e.code === 'Tab') { e.preventDefault(); g.openMenu('players'); }

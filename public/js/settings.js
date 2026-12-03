@@ -16,6 +16,9 @@ const DEFAULTS = {
   vignette: true,
   mouseSens: 1.0,
   voiceChat: false,
+  voiceFx: 'normal', // voice changer preset (see voicefx.js)
+  voicePitch: 0, // extra pitch in semitones, -8..8
+  voiceMix: 1, // 0 = your real voice, 1 = fully changed
   brightness: 1.0,
   jumpscare: true, // Owner menu: SETTINGS > Jumpscare
   muteGame: false, // Owner menu: SETTINGS > Mute

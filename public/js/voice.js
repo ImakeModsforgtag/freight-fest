@@ -1,43 +1,13 @@
 // Positional voice chat over WebRTC. The server only relays signalling between players in the
 // same room (and drops it for muted players); audio flows peer to peer and is played through
-// a THREE.PositionalAudio attached to each speaker's head.
+// a THREE.PositionalAudio attached to each speaker's head. Your mic goes through the voice
+// changer (voicefx.js) before it is sent, and a speaker icon shows above whoever is talking.
 import * as THREE from 'three';
-import { settings } from './settings.js';
+import { settings, saveSettings } from './settings.js';
+import { ensurePitchWorklet, makePitchNode, VoiceChanger, VOICE_FX_MAP } from './voicefx.js';
 
 const ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
 
-// Real-time pitch shifter (two crossfaded delay taps). Used by the Owner's Fredrick shapeshift:
-// Fredrick's voice goes deep and everyone else's goes small.
-const PITCH_WORKLET = `
-class FFPitch extends AudioWorkletProcessor {
-  static get parameterDescriptors() { return [{ name: 'ratio', defaultValue: 1, minValue: 0.5, maxValue: 2, automationRate: 'k-rate' }]; }
-  constructor() { super(); this.N = 8192; this.buf = new Float32Array(this.N); this.w = 0; this.ph = 0; this.win = 1536; }
-  read(pos) { const N = this.N; pos = ((pos % N) + N) % N; const i = Math.floor(pos), f = pos - i; return this.buf[i] * (1 - f) + this.buf[(i + 1) % N] * f; }
-  process(inputs, outputs, params) {
-    const out = outputs[0];
-    if (!out || !out[0]) return true;
-    const inp = inputs[0] && inputs[0][0];
-    const r = params.ratio[0];
-    const o = out[0];
-    for (let i = 0; i < o.length; i++) {
-      const x = inp ? inp[i] : 0;
-      this.buf[this.w] = x;
-      if (r === 1) o[i] = x;
-      else {
-        this.ph += (1 - r) / this.win;
-        this.ph -= Math.floor(this.ph);
-        const p2 = (this.ph + 0.5) % 1;
-        const g1 = Math.sin(Math.PI * this.ph) ** 2, g2 = Math.sin(Math.PI * p2) ** 2;
-        o[i] = this.read(this.w - this.ph * this.win - 1) * g1 + this.read(this.w - p2 * this.win - 1) * g2;
-      }
-      this.w = (this.w + 1) % this.N;
-    }
-    for (let c = 1; c < out.length; c++) out[c].set(o);
-    return true;
-  }
-}
-registerProcessor('ff-pitch', FFPitch);
-`;
 export const VOICE_PITCH = { deep: 0.72, small: 1.38 };
 
 export class Voice {
@@ -49,18 +19,38 @@ export class Voice {
     this.peers = new Map();
     this.localMuted = new Set();
     this.shapeshifter = null; // player id wearing Fredrick's shape (null = nobody)
-    this.worklet = null;
+    this.raw = null; // the real microphone
+    this.changer = null;
+    this.monitoring = false;
+    this.myLevel = 0;
+    this.lvT = 0;
+    this.iconTex = null;
+  }
+
+  get ctx() {
+    return this.game.audio.listener.context;
   }
 
   ensureWorklet(ctx) {
-    if (!this.worklet) {
-      if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') this.worklet = Promise.resolve(false);
-      else {
-        const url = URL.createObjectURL(new Blob([PITCH_WORKLET], { type: 'application/javascript' }));
-        this.worklet = ctx.audioWorklet.addModule(url).then(() => true).catch((e) => { console.warn('pitch worklet unavailable', e); return false; });
-      }
-    }
-    return this.worklet;
+    return ensurePitchWorklet(ctx);
+  }
+
+  // ---------- voice changer ----------
+  get fx() {
+    return VOICE_FX_MAP[settings.voiceFx] ? settings.voiceFx : 'normal';
+  }
+
+  setVoiceFx(id, semitones = settings.voicePitch, mix = settings.voiceMix) {
+    settings.voiceFx = VOICE_FX_MAP[id] ? id : 'normal';
+    settings.voicePitch = Math.max(-8, Math.min(8, Math.round(semitones || 0)));
+    settings.voiceMix = Math.max(0, Math.min(1, mix ?? 1));
+    saveSettings();
+    this.changer?.set(settings.voiceFx, settings.voicePitch, settings.voiceMix);
+  }
+
+  setMonitor(on) {
+    this.monitoring = on && this.enabled;
+    this.changer?.setMonitor(this.monitoring);
   }
 
   setShapeshifter(id) {
@@ -74,7 +64,7 @@ export class Voice {
   }
 
   applyPitch() {
-    const ctx = this.game.audio.listener.context;
+    const ctx = this.ctx;
     for (const [id, p] of this.peers) {
       if (!p.pitch) continue;
       p.pitch.parameters.get('ratio').setValueAtTime(this.ratioFor(id), ctx.currentTime);
@@ -99,11 +89,24 @@ export class Voice {
         return;
       }
       try {
-        this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        this.raw = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch {
         this.game.hud.notify('Microphone permission was denied. Voice chat is off.', 'danger');
         settings.voiceChat = false;
+        saveSettings();
         return;
+      }
+      // everyone hears the voice changer's output; if Web Audio can't do it, send the real mic
+      this.stream = this.raw;
+      try {
+        await this.game.audio.resume?.();
+        this.changer = new VoiceChanger(this.ctx);
+        await this.changer.setInput(this.raw);
+        this.changer.set(this.fx, settings.voicePitch, settings.voiceMix);
+        this.stream = this.changer.stream;
+      } catch (e) {
+        console.warn('voice changer unavailable, sending the normal voice', e);
+        this.changer = null;
       }
       this.enabled = true;
       this.setMicMuted(false);
@@ -112,14 +115,21 @@ export class Voice {
     } else {
       this.enabled = false;
       for (const id of [...this.peers.keys()]) { this.signal(id, 'bye'); this.close(id); }
-      this.stream?.getTracks().forEach((t) => t.stop());
+      this.raw?.getTracks().forEach((t) => t.stop());
+      this.changer?.stop();
+      this.changer?.setMonitor(false);
+      this.changer = null;
+      this.raw = null;
       this.stream = null;
+      this.monitoring = false;
     }
   }
 
   setMicMuted(m) {
     this.muted = m;
-    this.stream?.getAudioTracks().forEach((t) => (t.enabled = !m && !this.serverMuted));
+    const on = !m && !this.serverMuted;
+    this.raw?.getAudioTracks().forEach((t) => (t.enabled = on));
+    if (this.changer) this.changer.out.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.01);
   }
 
   setServerMuted(m) {
@@ -168,7 +178,7 @@ export class Voice {
     let p = this.peers.get(id);
     if (p) return p.pc;
     const pc = new RTCPeerConnection({ iceServers: ICE });
-    p = { pc, sound: null, el: null };
+    p = { pc, sound: null, el: null, analyser: null, icon: null, level: 0 };
     this.peers.set(id, p);
     this.stream?.getTracks().forEach((t) => pc.addTrack(t, this.stream));
     pc.onicecandidate = (e) => this.signal(id, 'ice', e.candidate ? e.candidate.toJSON() : null);
@@ -201,16 +211,73 @@ export class Voice {
     av.head.add(snd);
     p.sound = snd;
     this.applyVolumes();
+    const ctx = this.ctx;
+    // talking indicator: measure how loud this player is
+    try {
+      p.analyser = ctx.createAnalyser();
+      p.analyser.fftSize = 256;
+      p.buf = new Float32Array(p.analyser.fftSize);
+      snd.source.connect(p.analyser);
+    } catch { p.analyser = null; }
     // route the voice through the pitch shifter (it passes audio straight through at ratio 1)
-    const ctx = this.game.audio.listener.context;
     this.ensureWorklet(ctx).then((ok) => {
       if (!ok || this.peers.get(id) !== p || p.sound !== snd) return;
       try {
-        p.pitch = new AudioWorkletNode(ctx, 'ff-pitch', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+        p.pitch = makePitchNode(ctx, 1);
         snd.setFilters([p.pitch]);
         this.applyPitch();
       } catch (e) { console.warn('pitch shifter failed', e); }
     });
+  }
+
+  // a little speaker with sound waves, floating above the name of whoever is talking
+  speakerIcon() {
+    if (!this.iconTex) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const x = c.getContext('2d');
+      x.fillStyle = '#f0d9b0';
+      x.strokeStyle = '#f0d9b0';
+      x.lineCap = 'round';
+      x.beginPath();
+      x.moveTo(22, 50); x.lineTo(42, 50); x.lineTo(66, 28); x.lineTo(66, 100); x.lineTo(42, 78); x.lineTo(22, 78); x.closePath();
+      x.fill();
+      x.lineWidth = 8;
+      for (const r of [18, 34]) { x.beginPath(); x.arc(70, 64, r, -0.8, 0.8); x.stroke(); }
+      this.iconTex = new THREE.CanvasTexture(c);
+      this.iconTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.iconTex, transparent: true, depthWrite: false }));
+    s.scale.setScalar(0.22);
+    return s;
+  }
+
+  // every frame: talking icons for other players, and your own mic level for the HUD
+  update(dt) {
+    this.lvT += dt;
+    if (this.lvT < 1 / 20) return;
+    const step = this.lvT;
+    this.lvT = 0;
+    this.myLevel = this.changer && this.enabled && !this.muted && !this.serverMuted ? this.changer.readLevel() : 0;
+    for (const [id, p] of this.peers) {
+      if (!p.analyser) continue;
+      const av = this.game.avatars.get(id);
+      if (!av) continue;
+      p.analyser.getFloatTimeDomainData(p.buf);
+      let sum = 0;
+      for (let i = 0; i < p.buf.length; i++) sum += p.buf[i] * p.buf[i];
+      const rms = Math.sqrt(sum / p.buf.length) * 6;
+      p.level = Math.max(rms, p.level - step * 2.5);
+      const talking = p.level > 0.06 && !this.localMuted.has(id) && !(av.state.flags & 64);
+      if (!p.icon) { p.icon = this.speakerIcon(); av.root.add(p.icon); }
+      if (p.icon.parent !== av.root) av.root.add(p.icon);
+      p.icon.visible = talking && av.root.visible;
+      if (talking) {
+        p.icon.position.set(0, (av.tag?.position.y ?? av.cur.hh + 0.42) + 0.26, 0);
+        p.icon.scale.setScalar(0.2 + Math.min(1, p.level) * 0.1);
+        p.icon.material.opacity = 0.55 + Math.min(1, p.level) * 0.45;
+      }
+    }
   }
 
   applyVolumes() {
@@ -227,7 +294,10 @@ export class Voice {
     if (!p) return;
     try { p.pc.close(); } catch {}
     p.sound?.removeFromParent();
+    p.icon?.removeFromParent();
+    p.icon?.material.dispose();
     try { p.pitch?.disconnect(); } catch {}
+    try { p.analyser?.disconnect(); } catch {}
     if (p.el) p.el.srcObject = null;
     this.peers.delete(id);
   }

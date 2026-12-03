@@ -1,6 +1,7 @@
 // Heads-up display. Drawn on a canvas: shown full-screen on desktop, and as a small panel
 // fixed in front of the eyes in VR.
 import * as THREE from 'three';
+import { VOICE_FX_MAP } from './voicefx.js';
 import { ITEM_MAP } from '/shared/catalog.js';
 import { ROLE_COLORS } from '/shared/roles.js';
 
@@ -86,10 +87,27 @@ export class HUD {
       ctx.fillStyle = '#e0a040'; ctx.fillRect(x0 + 14, y0 + 52, 242 * Math.min(1, into / span), 10);
       txt(`${into}/${span} XP`, x0 + 14, y0 + 78, 13, '#a8977a');
       if (p.role !== 'PLAYER') txt(p.role, x0 + 256, y0 + 78, 13, ROLE_COLORS[p.role], 'right', true);
+      // voice chat: mic state, voice changer name and a live level bar
+      const v = g.voice;
+      if (v?.enabled) {
+        const my = y0 + 92;
+        ctx.fillStyle = 'rgba(12,9,7,0.6)';
+        ctx.beginPath(); ctx.roundRect(x0, my, 270, 34, 8); ctx.fill();
+        const off = v.muted || v.serverMuted;
+        const tag = v.fx !== 'normal' ? VOICE_FX_MAP[v.fx]?.tag : '';
+        txt(off ? 'MIC OFF' : 'MIC', x0 + 12, my + 23, 15, off ? '#ff7a5c' : '#80e0a0', 'left', true);
+        if (tag) txt(tag, x0 + 258, my + 23, 13, '#c080ff', 'right', true);
+        if (!off) {
+          const bx = x0 + 52, bw = tag ? 110 : 200;
+          ctx.fillStyle = '#0e0b08'; ctx.fillRect(bx, my + 12, bw, 10);
+          ctx.fillStyle = v.myLevel > 0.85 ? '#ff6040' : '#60d080';
+          ctx.fillRect(bx, my + 12, bw * Math.min(1, v.myLevel), 10);
+        }
+      }
       // top-right: room
       if (g.room && !vr) {
         txt(`${g.room.name}`, W - 20, 36, 20, '#efe6d2', 'right', true);
-        txt(`Code ${g.room.code}  ·  ${g.players.size + 1}/${g.room.maxPlayers}${g.voice?.enabled ? '  ·  MIC ' + (g.voice.muted ? 'OFF' : 'ON') : ''}`, W - 20, 60, 16, '#a8977a', 'right');
+        txt(`Code ${g.room.code}  ·  ${g.players.size + 1}/${g.room.maxPlayers}`, W - 20, 60, 16, '#a8977a', 'right');
       }
       // events
       let ey = vr ? 170 : 90;

@@ -885,8 +885,17 @@ export class Game {
     return Math.max(0, (this.abilityReadyAt - Date.now()) / 1000);
   }
 
+  // Turn voice chat back on when you start playing, if you had it on last time.
+  autoVoice() {
+    if (settings.voiceChat && !this.voice.enabled) this.voice.setEnabled(true);
+    else if (!settings.voiceChat && !this.voiceHinted) {
+      this.voiceHinted = true;
+      setTimeout(() => this.hud.notify(this.controls.vr ? 'Voice chat and the voice changer: Menu (X or Y) → Voice.' : 'Press V for voice chat and the voice changer.', 'info'), 4000);
+    }
+  }
+
   toggleMic() {
-    if (!this.voice.enabled) return this.hud.notify('Voice chat is off. Turn it on in Menu → Settings.', 'info');
+    if (!this.voice.enabled) return this.hud.notify(this.controls.vr ? 'Voice chat is off. Turn it on in Menu → Voice.' : 'Voice chat is off. Press V to turn it on.', 'info');
     this.voice.setMicMuted(!this.voice.muted);
     this.hud.notify(this.voice.muted ? 'Microphone muted' : 'Microphone on', 'info');
   }
@@ -1307,6 +1316,7 @@ export class Game {
     }
     this.updateMonsters(dt, t);
     this.owner.update(dt, t);
+    this.voice.update(dt);
     this.updateProps(dt);
     this.level?.update(dt, t);
     { const hp = this.controls.getHead(new THREE.Vector3()); this.level?.cull(hp.x, hp.z); }

@@ -106,7 +106,7 @@ async function showStart() {
 
 function play() {
   if (!game) return;
-  game.audio.resume().then(() => game.updateAmbience(true));
+  game.audio.resume().then(() => { game.updateAmbience(true); game.autoVoice(); });
   game.started = true;
   $('start').classList.add('hidden');
   game.controls.lock();
@@ -115,6 +115,7 @@ function play() {
 async function enterVR() {
   if (!game || !navigator.xr) return;
   await game.audio.resume();
+  game.autoVoice();
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
     await game.engine.renderer.xr.setSession(session);
