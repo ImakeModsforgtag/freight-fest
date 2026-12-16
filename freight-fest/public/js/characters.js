@@ -2,6 +2,7 @@
 // All built facing -Z (the same way the camera looks at yaw 0).
 import * as THREE from 'three';
 import { colorMat, glowMat, mat, canvasTexture } from './textures.js';
+import { buildWeaponModel } from './weapons3d.js';
 import { buildItemModel } from './cosmetics.js';
 import { ITEM_MAP } from '/shared/catalog.js';
 import { ROLE_COLORS } from '/shared/roles.js';
@@ -203,6 +204,7 @@ export class Avatar {
 
   setInfo(info) {
     const changed = ['name', 'level', 'title', 'role', 'muted'].some((k) => info[k] !== undefined && info[k] !== this.info[k]);
+    const weaponChanged = info.weapon !== undefined && JSON.stringify(info.weapon) !== JSON.stringify(this.info.weapon);
     Object.assign(this.info, info);
     if (changed) {
       this.root.remove(this.tag);
@@ -212,6 +214,7 @@ export class Avatar {
       this.refreshRoleLabel();
     }
     if (info.equipped) this.setEquipped(info.equipped);
+    else if (weaponChanged) this.setEquipped(this.info.equipped || {});
   }
 
   refreshRoleLabel() {
@@ -270,13 +273,15 @@ export class Avatar {
     if (eq.hands) add(null, eq.hands);
     this.companion = add(this.companionSlot, eq.companion);
     if (eq.trail) this.trail = makeTrail(eq.trail, this.trailFx);
-    const tool = add(this.toolSlot, eq.tool);
+    // the Owner's custom weapon replaces whatever tool is equipped
+    if (this.info.weapon) this.toolSlot.add(buildWeaponModel(this.info.weapon));
+    else add(this.toolSlot, eq.tool);
     this.refreshRoleLabel();
     shadowAll(this.root);
   }
 
   setTarget(s) {
-    const jump = Math.hypot(s.x - this.state.x, s.z - this.state.z) > 3 || s.y !== this.state.y;
+    const jump = Math.hypot(s.x - this.state.x, s.z - this.state.z) > 3 || Math.abs(s.y - this.state.y) > 3.5;
     this.state = s;
     if (jump) Object.assign(this.cur, s);
   }
@@ -287,7 +292,7 @@ export class Avatar {
     const ox = c.x, oz = c.z;
     c.x = lerp(c.x, s.x, k);
     c.z = lerp(c.z, s.z, k);
-    c.y = s.y;
+    c.y = lerp(c.y, s.y, k);
     c.hh = lerp(c.hh, s.hh, k);
     c.yaw = angLerp(c.yaw, s.yaw, k);
     c.pitch = lerp(c.pitch, s.pitch, k);

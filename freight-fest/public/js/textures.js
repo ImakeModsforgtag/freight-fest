@@ -289,6 +289,37 @@ const GEN = {
     return c;
   },
 
+  // Owner annex: black glass tiles with faint green circuit traces.
+  circuit(seed = 50, line = [40, 255, 120], base = [8, 12, 10]) {
+    const w = SIZE, h = SIZE, c = makeCanvas(w, h), ctx = c.getContext('2d'), r = rng(seed);
+    ctx.fillStyle = rgb(base);
+    ctx.fillRect(0, 0, w, h);
+    const cell = w / 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i <= 4; i++) { ctx.beginPath(); ctx.moveTo(i * cell, 0); ctx.lineTo(i * cell, h); ctx.moveTo(0, i * cell); ctx.lineTo(w, i * cell); ctx.stroke(); }
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) { ctx.beginPath(); ctx.moveTo(i * cell + 2, 0); ctx.lineTo(i * cell + 2, h); ctx.moveTo(0, i * cell + 2); ctx.lineTo(w, i * cell + 2); ctx.stroke(); }
+    for (let k = 0; k < 26; k++) {
+      let x = Math.round(r() * 16) * (w / 16), y = Math.round(r() * 16) * (h / 16);
+      ctx.strokeStyle = rgb(line, 0.25 + r() * 0.35);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      for (let s2 = 0; s2 < 4; s2++) {
+        if (r() < 0.5) x += (r() < 0.5 ? -1 : 1) * (w / 16) * (1 + Math.floor(r() * 3));
+        else y += (r() < 0.5 ? -1 : 1) * (h / 16) * (1 + Math.floor(r() * 3));
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.fillStyle = rgb(line, 0.7);
+      ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+    }
+    grain(ctx, w, h, 6, r);
+    return c;
+  },
+
   bunker(seed = 8) {
     const c = GEN.concrete(seed, 0.95), ctx = c.getContext('2d'), w = c.width, h = c.height, r = rng(seed + 1);
     ctx.fillStyle = 'rgba(52,72,58,0.75)';
@@ -545,6 +576,11 @@ const DEFS = {
   bulb_cold: { color: 0xd8eeff, emissive: 0xb8dcff, emissiveIntensity: 2.0 },
   screen_glow: { color: 0x0a2a14, emissive: 0x30ff80, emissiveIntensity: 0.6 },
   staff_glow: { color: 0x10ff60, emissive: 0x10ff60, emissiveIntensity: 2.5 },
+  owner_wall: { tex: ['owner_wall', 'circuit', 50], size: 2, rough: 0.25, metal: 0.4 },
+  owner_floor: { tex: ['owner_floor', 'circuit', 51, [60, 140, 255], [6, 8, 12]], size: 2, rough: 0.2, metal: 0.5 },
+  owner_glow: { color: 0x3a8cff, emissive: 0x3a8cff, emissiveIntensity: 2.6 },
+  matrix_glow: { color: 0x30ff70, emissive: 0x30ff70, emissiveIntensity: 2.2 },
+  black_glass: { color: 0x050807, rough: 0.08, metal: 0.6 },
   ember: { color: 0xff6a20, emissive: 0xff4a10, emissiveIntensity: 2.5 },
 };
 

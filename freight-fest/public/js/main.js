@@ -1,6 +1,6 @@
 // Boot: login / registration, connect to the server on the same origin, start the game.
 import { Net } from './net.js';
-import { IS_QUEST } from './settings.js';
+import { IS_QUEST, IS_MOBILE } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
 let mode = 'login';
@@ -102,19 +102,33 @@ async function showStart() {
   vrBtn.disabled = !vrOk;
   vrBtn.textContent = vrOk ? 'ENTER VR' : (window.isSecureContext ? 'VR NOT AVAILABLE ON THIS DEVICE' : 'VR NEEDS HTTPS');
   if (IS_QUEST && vrOk) $('btn-play').textContent = 'PLAY ON SCREEN (NO VR)';
+  if (IS_MOBILE) {
+    $('btn-play').textContent = 'TAP TO PLAY';
+    if (!vrOk) vrBtn.classList.add('hidden');
+  }
 }
 
 function play() {
   if (!game) return;
-  game.audio.resume().then(() => game.updateAmbience(true));
+  game.audio.resume().then(() => { game.updateAmbience(true); game.autoVoice(); });
   game.started = true;
   $('start').classList.add('hidden');
-  game.controls.lock();
+  if (IS_MOBILE) {
+    // phones: full screen, sideways if the browser allows it, and the touch controls
+    // (iPhones can't go full screen in Safari; they just keep the normal view)
+    try {
+      const el = document.documentElement;
+      const fs = el.requestFullscreen?.({ navigationUI: 'hide' }) || el.webkitRequestFullscreen?.();
+      Promise.resolve(fs).then(() => screen.orientation?.lock?.('landscape')).catch(() => {});
+    } catch {}
+    game.touch?.show(true);
+  } else game.controls.lock();
 }
 
 async function enterVR() {
   if (!game || !navigator.xr) return;
   await game.audio.resume();
+  game.autoVoice();
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] });
     await game.engine.renderer.xr.setSession(session);
@@ -135,8 +149,14 @@ $('btn-logout').addEventListener('click', async () => {
 });
 document.addEventListener('click', (e) => {
   // clicking the 3D view while the start screen is hidden but pointer is unlocked re-locks it
-  if (game && game.started && !game.ui.isOpen && !game.controls.locked && !game.controls.vr && e.target.tagName === 'CANVAS' && e.target.id !== 'panel-canvas') game.controls.lock();
+  if (game && !IS_MOBILE && game.started && !game.ui.isOpen && !game.controls.locked && !game.controls.vr && e.target.tagName === 'CANVAS' && e.target.id !== 'panel-canvas') game.controls.lock();
 });
+
+if (IS_MOBILE) {
+  document.body.classList.add('mobile');
+  const tip = 'Phone or tablet: left thumb moves (push all the way to run), drag on the right to look, tap E to interact, USE for your tool, MENU for everything else. Turn your phone sideways.';
+  document.querySelectorAll('.hint').forEach((h) => (h.textContent = tip));
+}
 
 (async () => {
   checkServer();

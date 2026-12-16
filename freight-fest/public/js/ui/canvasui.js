@@ -32,6 +32,7 @@ export class CanvasUI {
     this.scroll = {};
     this.keyboard = false; // show on-screen keyboard (always in VR)
     this.vr = false;
+    this.touch = false; // phones: type with the on-screen keyboard too
     this.onClose = () => {};
     this.sound = () => {};
     this.caret = 0;
@@ -145,7 +146,7 @@ export class CanvasUI {
   input(id, x, y, w, h, { placeholder = '', max = 24, password = false, numeric = false } = {}) {
     const v = this.values[id] ?? '';
     const focused = this.focus === id;
-    this.region(id, x, y, w, h, () => { this.focus = id; this.inputOpts = { max, numeric }; if (this.vr) this.keyboard = true; }, { kind: 'input' });
+    this.region(id, x, y, w, h, () => { this.focus = id; this.inputOpts = { max, numeric }; if (this.vr || this.touch) this.keyboard = true; }, { kind: 'input' });
     this.rect(x, y, w, h, '#0e0b08');
     this.stroke(x, y, w, h, focused ? C.accent2 : C.line);
     const shown = password ? '•'.repeat(v.length) : v;

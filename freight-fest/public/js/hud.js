@@ -1,6 +1,7 @@
 // Heads-up display. Drawn on a canvas: shown full-screen on desktop, and as a small panel
 // fixed in front of the eyes in VR.
 import * as THREE from 'three';
+import { VOICE_FX_MAP } from './voicefx.js';
 import { ITEM_MAP } from '/shared/catalog.js';
 import { ROLE_COLORS } from '/shared/roles.js';
 
@@ -52,15 +53,22 @@ export class HUD {
       this.texture.needsUpdate = true;
     } else {
       const w = window.innerWidth, h = window.innerHeight;
-      if (this.desk.width !== w || this.desk.height !== h) { this.desk.width = w; this.desk.height = h; }
-      this.draw(this.desk.getContext('2d'), w, h, false);
+      // phones have tiny, very sharp screens: draw at the screen's real pixel density
+      const dpr = this.game.controls.mobile ? Math.min(2, window.devicePixelRatio || 1) : 1;
+      const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+      if (this.desk.width !== cw || this.desk.height !== ch) { this.desk.width = cw; this.desk.height = ch; }
+      const ctx = this.desk.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.draw(ctx, w, h, false);
     }
   }
 
   draw(ctx, w, h, vr) {
     const g = this.game, p = g.profile, now = performance.now();
     ctx.clearRect(0, 0, w, h);
-    const s = vr ? 1.2 : Math.max(0.75, Math.min(1.3, h / 900));
+    const mob = !vr && this.game.controls.mobile;
+    // (phones size the HUD by the short side so it looks the same sideways or upright)
+    const s = vr ? 1.2 : mob ? Math.max(0.55, Math.min(1.1, Math.min(w, h) / 900)) : Math.max(0.75, Math.min(1.3, h / 900));
     ctx.save();
     ctx.scale(s, s);
     const W = w / s, H = h / s;
@@ -86,34 +94,56 @@ export class HUD {
       ctx.fillStyle = '#e0a040'; ctx.fillRect(x0 + 14, y0 + 52, 242 * Math.min(1, into / span), 10);
       txt(`${into}/${span} XP`, x0 + 14, y0 + 78, 13, '#a8977a');
       if (p.role !== 'PLAYER') txt(p.role, x0 + 256, y0 + 78, 13, ROLE_COLORS[p.role], 'right', true);
+      // voice chat: mic state, voice changer name and a live level bar
+      const v = g.voice;
+      if (v?.enabled) {
+        const my = y0 + 92;
+        ctx.fillStyle = 'rgba(12,9,7,0.6)';
+        ctx.beginPath(); ctx.roundRect(x0, my, 270, 34, 8); ctx.fill();
+        const off = v.muted || v.serverMuted;
+        const tag = v.fx !== 'normal' ? VOICE_FX_MAP[v.fx]?.tag : '';
+        txt(off ? 'MIC OFF' : 'MIC', x0 + 12, my + 23, 15, off ? '#ff7a5c' : '#80e0a0', 'left', true);
+        if (tag) txt(tag, x0 + 258, my + 23, 13, '#c080ff', 'right', true);
+        if (!off) {
+          const bx = x0 + 52, bw = tag ? 110 : 200;
+          ctx.fillStyle = '#0e0b08'; ctx.fillRect(bx, my + 12, bw, 10);
+          ctx.fillStyle = v.myLevel > 0.85 ? '#ff6040' : '#60d080';
+          ctx.fillRect(bx, my + 12, bw * Math.min(1, v.myLevel), 10);
+        }
+      }
       // top-right: room
+      // phones: the touch buttons sit along the top right and bottom right, so text moves around them
+      const top = mob ? 70 / s : 0;
       if (g.room && !vr) {
-        txt(`${g.room.name}`, W - 20, 36, 20, '#efe6d2', 'right', true);
-        txt(`Code ${g.room.code}  ·  ${g.players.size + 1}/${g.room.maxPlayers}${g.voice?.enabled ? '  ·  MIC ' + (g.voice.muted ? 'OFF' : 'ON') : ''}`, W - 20, 60, 16, '#a8977a', 'right');
+        txt(`${g.room.name}`, W - 20, top + 36, 20, '#efe6d2', 'right', true);
+        txt(`Code ${g.room.code}  ·  ${g.players.size + 1}/${g.room.maxPlayers}`, W - 20, top + 60, 16, '#a8977a', 'right');
       }
       // events
-      let ey = vr ? 170 : 90;
+      let ey = vr ? 170 : top + (mob ? 150 : 90);
       for (const ev of g.activeEvents.values()) { txt(ev.name.toUpperCase(), vr ? W / 2 : W - 20, ey, 17, '#ff7a5c', vr ? 'center' : 'right', true); ey += 24; }
       // tool + ability
-      const tool = p.equipped.tool && ITEM_MAP[p.equipped.tool];
+      const ownerTool = g.owner?.hudTool();
+      const tool = ownerTool || (p.equipped.tool && ITEM_MAP[p.equipped.tool]);
       if (tool) {
-        const tx = vr ? W - 150 : W - 20, ty = vr ? H - 90 : H - 60;
+        const tx = vr ? W - 150 : W - 20, ty = vr ? H - 90 : mob ? top + 96 : H - 60;
         txt(tool.name, tx, ty, 20, '#f0d9b0', 'right', true);
-        txt(g.toolHint(), tx, ty + 24, 14, '#a8977a', 'right');
+        txt(ownerTool ? ownerTool.hint : g.toolHint(), tx, ty + 24, 14, '#a8977a', 'right');
       }
       if (p.equipped.armor) {
         const cd = g.abilityCooldownLeft();
-        txt(cd > 0 ? `Ability ${Math.ceil(cd)}s` : (vr ? 'B: ARMOR ABILITY' : 'F: ARMOR ABILITY'), vr ? 150 : 20, vr ? H - 90 : H - 40, 16, cd > 0 ? '#8f7f64' : '#c080ff', 'left', true);
+        if (!mob) txt(cd > 0 ? `Ability ${Math.ceil(cd)}s` : (vr ? 'B: ARMOR ABILITY' : 'F: ARMOR ABILITY'), vr ? 150 : 20, vr ? H - 90 : H - 40, 16, cd > 0 ? '#8f7f64' : '#c080ff', 'left', true);
       }
       // radar / detector
-      if (tool?.id === 'monster_radar') this.drawRadar(ctx, vr ? 160 : 90, vr ? H - 160 : H - 150, 70);
+      // (phones: the left thumb's joystick lives bottom-left, so these sit under the coins panel)
+      if (tool?.id === 'monster_radar') this.drawRadar(ctx, vr ? 160 : 90, vr ? H - 160 : mob ? y0 + 220 : H - 150, 70);
       if (tool?.id === 'ghost_detector') {
         const lvl = g.ghostLevel();
+        const gy = vr ? H - 150 : mob ? y0 + 140 : H - 120;
         ctx.fillStyle = 'rgba(10,20,10,0.7)';
-        ctx.fillRect(vr ? 150 : 20, vr ? H - 150 : H - 120, 180, 30);
+        ctx.fillRect(vr ? 150 : 20, gy, 180, 30);
         ctx.fillStyle = lvl > 0.66 ? '#ff4030' : lvl > 0.33 ? '#ffb040' : '#40ff80';
-        ctx.fillRect(vr ? 154 : 24, vr ? H - 146 : H - 116, 172 * lvl, 22);
-        txt('EMF', vr ? 340 : 210, vr ? H - 128 : H - 98, 16, '#40ff80');
+        ctx.fillRect(vr ? 154 : 24, gy + 4, 172 * lvl, 22);
+        txt('EMF', vr ? 340 : 210, gy + 22, 16, '#40ff80');
       }
       // crosshair + prompt
       if (!vr) {
